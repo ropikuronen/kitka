@@ -23,6 +23,8 @@ object History {
         if (pkgs.isEmpty()) return
         val db = Db.get(ctx)
         val saved = db.savedDays()
+        val phoneSaved = db.phoneSavedDays()
+        val skip = Usage.skipPkgs(ctx)
         val totals = HashMap<String, Long>()
         var oldest = pr.getString("oldest_day", "") ?: ""
         var emptyRun = 0
@@ -30,22 +32,42 @@ object History {
             val d = today.minusDays(i.toLong())
             val key = d.toString()
             // Re-read the last two days in case they were partial; older saved days stay as they are.
-            if (key in saved && i > 2) { emptyRun = 0; continue }
+            if (key in saved && key in phoneSaved && i > 2) { emptyRun = 0; continue }
             val (s, e) = Usage.dayBounds(d)
-            var apps = Usage.foregroundMs(ctx, s, e, pkgs)
+            // One read of every app: the chosen apps are one category,
+            // the whole phone is its own category, kept apart from them.
+            val all = Usage.foregroundMs(ctx, s, e, Usage.ALL)
+            val phoneApps = all.filterKeys { it !in skip }
+            var apps = all.filterKeys { it in pkgs }
             var hours = Usage.byHour(ctx, s, e, pkgs).map { it * 60_000 }.toLongArray()
             if (apps.isEmpty()) {
                 // Older days: Android may still have daily totals even when the detailed events are gone.
                 apps = daily(ctx, s, e, pkgs)
                 hours = LongArray(24)
             }
-            if (apps.isEmpty() && i > 7) {
+            if (apps.isEmpty() && phoneApps.isEmpty() && i > 7) {
+                if (key !in phoneSaved) db.savePhoneDay(key, -1, -1, emptyMap())
                 if (++emptyRun >= 30) break   // a month empty in a row: Android has nothing older
                 continue
             }
             emptyRun = 0
-            db.saveDay(key, apps, hours)
-            totals[key] = apps.values.sum() / 60_000
+            if (key !in saved || i <= 2) {
+                db.saveDay(key, apps, hours)
+                totals[key] = apps.values.sum() / 60_000
+            }
+            if (key !in phoneSaved || i <= 2) {
+                if (phoneApps.isEmpty()) {
+                    if (i > 2) db.savePhoneDay(key, -1, -1, emptyMap())
+                } else {
+                    val total = phoneApps.values.sum()
+                    val chosen = phoneApps.filterKeys { it in pkgs }.values.sum()
+                    val other = phoneApps.filterKeys { it !in pkgs && it !in skip }
+                        .filterValues { it >= 60_000 }
+                        .entries.sortedByDescending { it.value }.take(15)
+                        .associate { it.key to it.value }
+                    db.savePhoneDay(key, total, (total - chosen).coerceAtLeast(0), other)
+                }
+            }
             if (oldest.isEmpty() || key < oldest) oldest = key
         }
         // A saved total wins over a later partial read only when missing; recent days are refreshed.

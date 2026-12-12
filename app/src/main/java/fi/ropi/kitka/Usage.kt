@@ -75,13 +75,19 @@ object Usage {
     /** Pass as pkgs to count every app. */
     val ALL: Set<String> = setOf("*")
 
-    /** Whole-phone screen time in the range: every app except the home screen, system UI and FinalApp. */
-    fun phoneMs(ctx: Context, start: Long, end: Long): Long {
+    /** Packages that are not screen time: the home screen, system UI and FinalApp itself. */
+    fun skipPkgs(ctx: Context): Set<String> {
         val skip = hashSetOf(ctx.packageName, "android", "com.android.systemui")
         try {
             ctx.packageManager.resolveActivity(android.content.Intent(android.content.Intent.ACTION_MAIN)
                 .addCategory(android.content.Intent.CATEGORY_HOME), 0)?.activityInfo?.packageName?.let { skip.add(it) }
         } catch (e: Exception) { }
+        return skip
+    }
+
+    /** Whole-phone screen time in the range: every app except the home screen, system UI and FinalApp. */
+    fun phoneMs(ctx: Context, start: Long, end: Long): Long {
+        val skip = skipPkgs(ctx)
         return foregroundMs(ctx, start, end, ALL).filterKeys { it !in skip }.values.sum()
     }
 

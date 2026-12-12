@@ -374,6 +374,83 @@ class MainActivity : Activity() {
             })
         })
 
+        // Whole phone: its own category, apart from the chosen apps above.
+        val todayDate = LocalDate.now()
+        fun dayChart(hist: Map<LocalDate, Long>, n: Int): BarChart {
+            val days = (n - 1 downTo 0).map { todayDate.minusDays(it.toLong()) }
+            val complete = days.dropLast(1).mapNotNull { hist[it] }
+            val avg = if (complete.isNotEmpty()) complete.sum() / complete.size.toFloat() else null
+            return BarChart(this).apply {
+                values = days.map { (hist[it] ?: 0L).toFloat() }
+                labelsTop = days.map { if (n <= 14) it.format(dayAbbr) else "" }
+                labelsBottom = days.mapIndexed { i, d -> if (n <= 14 || i % 7 == 0 || i == n - 1) d.format(dayNum) else "" }
+                missing = days.indices.filter { hist[days[it]] == null }.toSet()
+                highlight = n - 1
+                average = avg
+                averageLabel = if (avg != null) "avg ${fmtMin(Math.round(avg).toLong())}" else ""
+                valueText = { fmtMin(Math.round(it).toLong()) }
+            }
+        }
+        if (s.phoneHistory.isNotEmpty()) {
+            col.addView(label("Whole phone per day"))
+            col.addView(card(top = 0).apply {
+                addView(dayChart(s.phoneHistory, 14))
+                addView(small("Every app on the phone, saved day by day. Its own category, apart from your chosen apps."))
+            })
+            col.addView(label("Everything else per day"))
+            col.addView(card(top = 0).apply {
+                addView(dayChart(s.otherHistory, 14))
+                if (s.otherTop7.isNotEmpty()) {
+                    addView(divider().apply { (layoutParams as LinearLayout.LayoutParams).topMargin = dp(10) })
+                    addView(tv("Where the rest goes (last 7 days)", 13f, Pal.MUTED).apply { setPadding(0, dp(10), 0, dp(2)) })
+                    val maxOther = s.otherTop7.maxOf { it.second }.coerceAtLeast(1L)
+                    for ((p, v) in s.otherTop7.take(6)) {
+                        val r = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(12), 0, dp(8)) }
+                        r.addView(tv(Stats.labelOf(this@MainActivity, p) ?: p, 15f), LinearLayout.LayoutParams(0, WRAP, 1f))
+                        r.addView(tv(fmtMin(v), 15f, Pal.MUTED))
+                        addView(r)
+                        addView(bar(v.toFloat() / maxOther))
+                    }
+                }
+                addView(small("Whole phone minus your chosen apps. If this grows while your apps shrink, the scrolling moved, it didn't stop."))
+            })
+        }
+
+        if (s.history.size >= 8) {
+            col.addView(label("Your chosen apps, 28 days"))
+            col.addView(card(top = 0).apply {
+                addView(dayChart(s.history, 28))
+                addView(small("Minutes per day in your chosen apps. The dashed line is the average."))
+            })
+        }
+
+        // Pauses closed, week by week.
+        val counts28 = Db.get(this).counts(todayDate.minusDays(27))
+        val closeWeeks = (3 downTo 0).map { w ->
+            val from = todayDate.minusDays((w * 7 + 6).toLong())
+            var close = 0; var cont = 0
+            for (i in 0..6) {
+                val c = counts28[from.plusDays(i.toLong()).toString()] ?: continue
+                for ((_, types) in c) { close += types[Ev.CLOSE] ?: 0; cont += types[Ev.CONTINUE] ?: 0 }
+            }
+            from to if (close + cont > 0) close * 100f / (close + cont) else null
+        }
+        if (closeWeeks.any { it.second != null }) {
+            col.addView(label("Pauses closed"))
+            col.addView(card(top = 0).apply {
+                addView(BarChart(this@MainActivity).apply {
+                    values = closeWeeks.map { it.second ?: 0f }
+                    labelsTop = closeWeeks.map { "" }
+                    labelsBottom = closeWeeks.map { it.first.format(weekFmt) }
+                    missing = closeWeeks.indices.filter { closeWeeks[it].second == null }.toSet()
+                    highlight = closeWeeks.size - 1
+                    fixedMax = 100f
+                    valueText = { "${Math.round(it)} %" }
+                })
+                addView(small("How often you closed the pause instead of opening anyway, week by week."))
+            })
+        }
+
         col.addView(label("Videos per day"))
         col.addView(card(top = 0).apply {
             addView(BarChart(this@MainActivity).apply {

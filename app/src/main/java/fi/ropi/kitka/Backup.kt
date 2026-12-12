@@ -68,9 +68,12 @@ object Backup {
         }
         val dayApp = JSONArray(); for (r in Db.get(ctx).table("day_app")) dayApp.put(JSONArray(r))
         val dayHour = JSONArray(); for (r in Db.get(ctx).table("day_hour")) dayHour.put(JSONArray(r))
-        return JSONObject().put("app", "FinalApp").put("version", 2)
+        val dayPhone = JSONArray(); for (r in Db.get(ctx).table("day_phone")) dayPhone.put(JSONArray(r))
+        val dayOther = JSONArray(); for (r in Db.get(ctx).table("day_other_app")) dayOther.put(JSONArray(r))
+        return JSONObject().put("app", "FinalApp").put("version", 3)
             .put("saved", LocalDate.now().toString()).put("prefs", prefs).put("events", events)
             .put("day_app", dayApp).put("day_hour", dayHour)
+            .put("day_phone", dayPhone).put("day_other_app", dayOther)
     }
 
     /** Reads a backup the user picked. Returns the date it was saved. Throws if it is not a FinalApp backup. */
@@ -110,6 +113,12 @@ object Backup {
             val dh = j.optJSONArray("day_hour")
             if (dh != null) { db.delete("day_hour", null, null); for (i in 0 until dh.length()) { val a = dh.getJSONArray(i)
                 db.insert("day_hour", null, ContentValues().apply { put("day", a.getString(0)); put("hour", a.getLong(1)); put("ms", a.getLong(2)) }) } }
+            val dp = j.optJSONArray("day_phone")
+            if (dp != null) { db.delete("day_phone", null, null); for (i in 0 until dp.length()) { val a = dp.getJSONArray(i)
+                db.insert("day_phone", null, ContentValues().apply { put("day", a.getString(0)); put("total_ms", a.getLong(1)); put("other_ms", a.getLong(2)) }) } }
+            val doth = j.optJSONArray("day_other_app")
+            if (doth != null) { db.delete("day_other_app", null, null); for (i in 0 until doth.length()) { val a = doth.getJSONArray(i)
+                db.insert("day_other_app", null, ContentValues().apply { put("day", a.getString(0)); put("pkg", a.getString(1)); put("ms", a.getLong(2)) }) } }
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
         return j.optString("saved")

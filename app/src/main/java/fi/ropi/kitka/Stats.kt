@@ -31,6 +31,9 @@ class Stats(
     val pace: Float = 0f,                // average min/day over the last (up to) 28 days
     val paceDays: Int = 0,
     val phoneTodayMin: Long = -1,        // whole phone today, every app
+    val phoneHistory: Map<LocalDate, Long> = emptyMap(),  // whole phone minutes per day, its own category
+    val otherHistory: Map<LocalDate, Long> = emptyMap(),  // everything except the chosen apps, minutes per day
+    val otherTop7: List<Pair<String, Long>> = emptyList(), // biggest other apps, last 7 days, minutes
 ) {
     val today: Day get() = days[0]
     private val paceMin: Float get() = if (paceDays > 0) pace else avg7
@@ -92,10 +95,22 @@ class Stats(
                 if (counted.isEmpty()) null else counted.sumOf { (beforeAvg - it.totalMin).toLong() }
             } else null
 
+            val phoneToday = Usage.dayBounds(today).let { (a, b) -> Usage.phoneMs(ctx, a, minOf(b, System.currentTimeMillis())) / 60_000 }
+            val phoneHistory = HashMap<LocalDate, Long>()
+            val otherHistory = HashMap<LocalDate, Long>()
+            for ((k, v) in Db.get(ctx).phoneByDay()) runCatching {
+                val d = LocalDate.parse(k); phoneHistory[d] = v.first; otherHistory[d] = v.second
+            }
+            if (usage && phoneToday >= 0) {
+                phoneHistory[today] = phoneToday
+                otherHistory[today] = (phoneToday - days[0].totalMin).coerceAtLeast(0)
+            }
+            val otherTop7 = Db.get(ctx).otherTop(today.minusDays(7)).filter { it.second > 0 }
+
             return Stats(days, targets, labels, since, avg7, hours, history, beforeAvg, bDays, afterAvg, after.size,
                 weekGates, weekClosed, wonBack, Rules.get(ctx, Rules.LIMIT), Store.age(ctx),
                 History.average(history, 28).first, History.average(history, 28).second,
-                Usage.dayBounds(today).let { (a, b) -> Usage.phoneMs(ctx, a, minOf(b, System.currentTimeMillis())) / 60_000 })
+                phoneToday, phoneHistory, otherHistory, otherTop7)
         }
 
         fun labelOf(ctx: Context, pkg: String): String? = try {

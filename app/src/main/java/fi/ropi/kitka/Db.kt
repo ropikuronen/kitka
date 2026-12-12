@@ -16,7 +16,7 @@ object Ev {
 }
 
 /** Paikallinen SQLite-loki. Mitään ei lähetetä minnekään. */
-class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "kitka.db", null, 2) {
+class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "kitka.db", null, 3) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -29,10 +29,23 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "kitka.db", n
         )
         db.execSQL("CREATE INDEX idx_events_day ON events(day)")
         createV2(db)
+        createV3(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) createV2(db)
+        if (oldVersion < 3) createV3(db)
+    }
+
+    /**
+     * Whole phone as its own category, kept apart from the chosen apps:
+     * one row per day with the total and the "everything else" part,
+     * plus the biggest other apps of the day. total_ms = -1 marks a day
+     * Android no longer has data for, so it is not re-read every sync.
+     */
+    private fun createV3(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS day_phone (day TEXT PRIMARY KEY, total_ms INTEGER NOT NULL, other_ms INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS day_other_app (day TEXT NOT NULL, pkg TEXT NOT NULL, ms INTEGER NOT NULL, PRIMARY KEY(day, pkg))")
     }
 
     /** Saved forever: minutes per app per day, and per hour per day. Android itself forgets after a while. */
@@ -76,6 +89,44 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "kitka.db", n
         readableDatabase.rawQuery("SELECT day, hour, ms FROM day_hour WHERE hour >= 0", null).use { c ->
             while (c.moveToNext()) out.getOrPut(c.getString(0)) { LongArray(24) }[c.getInt(1)] = c.getLong(2)
         }
+        return out
+    }
+
+    fun phoneSavedDays(): Set<String> {
+        val out = HashSet<String>()
+        readableDatabase.rawQuery("SELECT day FROM day_phone", null).use { c -> while (c.moveToNext()) out.add(c.getString(0)) }
+        return out
+    }
+
+    /** Writes the whole-phone row for one day and its biggest other apps. */
+    fun savePhoneDay(day: String, totalMs: Long, otherMs: Long, otherApps: Map<String, Long>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("day_phone", "day = ?", arrayOf(day))
+            db.delete("day_other_app", "day = ?", arrayOf(day))
+            db.insert("day_phone", null, ContentValues().apply { put("day", day); put("total_ms", totalMs); put("other_ms", otherMs) })
+            for ((p, ms) in otherApps) if (ms > 0) db.insert("day_other_app", null, ContentValues().apply { put("day", day); put("pkg", p); put("ms", ms) })
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
+    /** day -> (whole phone minutes, everything else minutes). Days without data are left out. */
+    fun phoneByDay(): Map<String, Pair<Long, Long>> {
+        val out = HashMap<String, Pair<Long, Long>>()
+        readableDatabase.rawQuery("SELECT day, total_ms, other_ms FROM day_phone WHERE total_ms >= 0", null).use { c ->
+            while (c.moveToNext()) out[c.getString(0)] = (c.getLong(1) / 60_000) to (c.getLong(2) / 60_000)
+        }
+        return out
+    }
+
+    /** Biggest other apps since [fromDay]: pkg -> minutes, largest first. */
+    fun otherTop(fromDay: LocalDate): List<Pair<String, Long>> {
+        val out = ArrayList<Pair<String, Long>>()
+        readableDatabase.rawQuery(
+            "SELECT pkg, SUM(ms) AS total FROM day_other_app WHERE day >= ? GROUP BY pkg ORDER BY total DESC",
+            arrayOf(fromDay.toString())
+        ).use { c -> while (c.moveToNext()) out.add(c.getString(0) to c.getLong(1) / 60_000) }
         return out
     }
 
