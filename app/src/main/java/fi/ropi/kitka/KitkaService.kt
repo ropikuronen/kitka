@@ -34,8 +34,21 @@ class KitkaService : AccessibilityService() {
     companion object {
         const val SCROLL_GAP_MS = 800L
 
+        @Volatile
+        private var instance: KitkaService? = null
+
         fun since(ctx: Context): Long =
             ctx.getSharedPreferences("kitka", Context.MODE_PRIVATE).getLong("since", 0L)
+
+        /**
+         * Bank apps refuse to run while a sideloaded app has Accessibility on.
+         * Turning it off is the only way in; Android does not let the app turn
+         * it back on, so the user re-enables it in Settings afterwards.
+         */
+        fun disableForBank(): Boolean {
+            val s = instance ?: return false
+            return try { s.disableSelf(); true } catch (e: Exception) { false }
+        }
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -68,6 +81,7 @@ class KitkaService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        instance = this
         wm = getSystemService(WindowManager::class.java)
         val p = getSharedPreferences("kitka", Context.MODE_PRIVATE)
         if (!p.contains("since")) p.edit().putLong("since", System.currentTimeMillis()).apply()
@@ -492,6 +506,7 @@ class KitkaService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        if (instance === this) instance = null
         Store.markServiceOff(this)
         hideOverlay(); hideTimer()
         handler.removeCallbacksAndMessages(null)

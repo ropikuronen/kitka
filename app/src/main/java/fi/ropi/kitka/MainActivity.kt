@@ -277,6 +277,21 @@ class MainActivity : Activity() {
         if (won == null) w.addView(small("Shown after your first full day with FinalApp."))
         col.addView(w); tourTargets["W"] = w
 
+        // Bank mode: bank apps block sideloaded apps that have Accessibility on.
+        val bankIntent = packageManager.getLaunchIntentForPackage("com.danskebank.mobilebank3.fi")
+        if (bankIntent != null && Perms.accessibility(this)) {
+            val bc = card()
+            bc.addView(tv("Your bank", 13f, Pal.MUTED, Fonts.MED))
+            bc.addView(small("Danske Bank will not open while FinalApp's Accessibility is on. This turns the pause off and opens your bank. Turn the pause back on here afterwards."))
+            bc.addView(button("Turn off pause and open Danske Bank", primary = false) {
+                KitkaService.disableForBank()
+                window.decorView.postDelayed({
+                    try { startActivity(bankIntent) } catch (e: Exception) { toast("Could not open Danske Bank.") }
+                }, 900)
+            })
+            col.addView(bc)
+        }
+
         // Daily Proof
         val pc = card()
         pc.addView(caps("Daily Proof · 21:00"))
