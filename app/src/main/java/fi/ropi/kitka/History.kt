@@ -18,7 +18,7 @@ object History {
         if (!Usage.hasPermission(ctx)) return
         val pr = ctx.getSharedPreferences("kitka", Context.MODE_PRIVATE)
         val today = LocalDate.now()
-        if (pr.getString("history_sync_day", "") == today.toString() && pr.contains("week_totals")) return
+        if (pr.getString("history_sync_day", "") == today.toString() && pr.contains("week_totals") && pr.contains("phone_sync_v1")) return
         val pkgs = Targets.active(ctx)
         if (pkgs.isEmpty()) return
         val db = Db.get(ctx)
@@ -72,7 +72,7 @@ object History {
         }
         // A saved total wins over a later partial read only when missing; recent days are refreshed.
         Store.saveDayTotals(ctx, totals)
-        pr.edit().putString("history_sync_day", today.toString()).putString("oldest_day", oldest).apply()
+        pr.edit().putString("history_sync_day", today.toString()).putString("oldest_day", oldest).putBoolean("phone_sync_v1", true).apply()
         try { saveBuckets(ctx, pkgs) } catch (e: Exception) { }
     }
 

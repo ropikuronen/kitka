@@ -22,6 +22,8 @@ class BarChart(ctx: Context) : View(ctx) {
     var valueText: (Float) -> String = { Math.round(it).toString() }
     /** Bars with this value are drawn as "no data" (a small dash, no number). */
     var missing: Set<Int> = emptySet()
+    /** Off for many bars: only the highlighted bar gets a number. */
+    var showValues: Boolean = true
 
     private val bar = Paint(Paint.ANTI_ALIAS_FLAG)
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
@@ -61,18 +63,28 @@ class BarChart(ctx: Context) : View(ctx) {
                 val h = (v / max) * chartH
                 bar.color = if (isHi) Pal.INK else Pal.DIM
                 c.drawRoundRect(cx - barW / 2, baseY - h, cx + barW / 2, baseY, ctx.dpf(3f), ctx.dpf(3f), bar)
-                text.color = if (isHi) Pal.INK else Pal.MUTED
-                text.textSize = ctx.dpf(11f)
-                text.typeface = Fonts.MED
-                c.drawText(valueText(v), cx, baseY - h - ctx.dpf(6f), text)
+                if (showValues || isHi) {
+                    text.color = if (isHi) Pal.INK else Pal.MUTED
+                    text.textSize = ctx.dpf(11f)
+                    text.typeface = Fonts.MED
+                    val label = valueText(v)
+                    val half = text.measureText(label) / 2
+                    c.drawText(label, cx.coerceIn(half, width - half), baseY - h - ctx.dpf(6f), text)
+                }
             }
             text.color = if (isHi) Pal.INK else Pal.MUTED
             text.textSize = ctx.dpf(12f)
             text.typeface = Fonts.MED
-            labelsTop.getOrNull(i)?.let { c.drawText(it, cx, baseY + ctx.dpf(16f), text) }
+            labelsTop.getOrNull(i)?.takeIf { it.isNotEmpty() }?.let {
+                val half = text.measureText(it) / 2
+                c.drawText(it, cx.coerceIn(half, width - half), baseY + ctx.dpf(16f), text)
+            }
             text.typeface = Fonts.REG
             text.textSize = ctx.dpf(11f)
-            labelsBottom.getOrNull(i)?.let { c.drawText(it, cx, baseY + ctx.dpf(31f), text) }
+            labelsBottom.getOrNull(i)?.takeIf { it.isNotEmpty() }?.let {
+                val half = text.measureText(it) / 2
+                c.drawText(it, cx.coerceIn(half, width - half), baseY + ctx.dpf(31f), text)
+            }
         }
 
         val avg = average

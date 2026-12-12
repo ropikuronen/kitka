@@ -380,15 +380,23 @@ class MainActivity : Activity() {
             val days = (n - 1 downTo 0).map { todayDate.minusDays(it.toLong()) }
             val complete = days.dropLast(1).mapNotNull { hist[it] }
             val avg = if (complete.isNotEmpty()) complete.sum() / complete.size.toFloat() else null
+            fun compact(min: Long) = if (min < 60) "$min min" else "${min / 60}h ${min % 60}m"
             return BarChart(this).apply {
                 values = days.map { (hist[it] ?: 0L).toFloat() }
-                labelsTop = days.map { if (n <= 14) it.format(dayAbbr) else "" }
-                labelsBottom = days.mapIndexed { i, d -> if (n <= 14 || i % 7 == 0 || i == n - 1) d.format(dayNum) else "" }
+                labelsTop = days.mapIndexed { i, d -> if (n <= 14 && i % 2 == 1) d.format(dayAbbr) else "" }
+                labelsBottom = days.mapIndexed { i, d ->
+                    when {
+                        n <= 14 && i % 2 == 1 -> d.format(dayNum)
+                        n > 14 && i % 7 == 3 -> d.format(dayNum)
+                        else -> ""
+                    }
+                }
                 missing = days.indices.filter { hist[days[it]] == null }.toSet()
                 highlight = n - 1
+                showValues = false
                 average = avg
-                averageLabel = if (avg != null) "avg ${fmtMin(Math.round(avg).toLong())}" else ""
-                valueText = { fmtMin(Math.round(it).toLong()) }
+                averageLabel = if (avg != null) "avg ${compact(Math.round(avg).toLong())}" else ""
+                valueText = { compact(Math.round(it).toLong()) }
             }
         }
         if (s.phoneHistory.isNotEmpty()) {
