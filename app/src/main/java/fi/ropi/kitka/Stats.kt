@@ -95,7 +95,12 @@ class Stats(
                 if (counted.isEmpty()) null else counted.sumOf { (beforeAvg - it.totalMin).toLong() }
             } else null
 
-            val phoneToday = Usage.dayBounds(today).let { (a, b) -> Usage.phoneMs(ctx, a, minOf(b, System.currentTimeMillis())) / 60_000 }
+            // One read of every app today: whole phone, and where the rest went.
+            val skip = Usage.skipPkgs(ctx)
+            val allToday = if (usage) Usage.dayBounds(today).let { (a, b) ->
+                Usage.foregroundMs(ctx, a, minOf(b, System.currentTimeMillis()), Usage.ALL)
+            } else emptyMap()
+            val phoneToday = allToday.filterKeys { it !in skip }.values.sum() / 60_000
             val phoneHistory = HashMap<LocalDate, Long>()
             val otherHistory = HashMap<LocalDate, Long>()
             for ((k, v) in Db.get(ctx).phoneByDay()) runCatching {
@@ -105,7 +110,16 @@ class Stats(
                 phoneHistory[today] = phoneToday
                 otherHistory[today] = (phoneToday - days[0].totalMin).coerceAtLeast(0)
             }
-            val otherTop7 = Db.get(ctx).otherTop(today.minusDays(7)).filter { it.second > 0 }
+            // Last 7 days including today, so today's "everything else" is explained
+            // right away instead of only appearing in the list tomorrow.
+            val otherTopMap = HashMap<String, Long>()
+            for ((p, m) in Db.get(ctx).otherTop(today.minusDays(6))) otherTopMap[p] = m
+            for ((p, ms) in allToday) {
+                if (p in targets || p in skip || ms < 60_000) continue
+                otherTopMap[p] = (otherTopMap[p] ?: 0L) + ms / 60_000
+            }
+            val otherTop7 = otherTopMap.entries.filter { it.value > 0 }
+                .sortedByDescending { it.value }.map { it.key to it.value }
 
             return Stats(days, targets, labels, since, avg7, hours, history, beforeAvg, bDays, afterAvg, after.size,
                 weekGates, weekClosed, wonBack, Rules.get(ctx, Rules.LIMIT), Store.age(ctx),

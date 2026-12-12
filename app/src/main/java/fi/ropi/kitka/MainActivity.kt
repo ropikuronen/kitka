@@ -387,7 +387,7 @@ class MainActivity : Activity() {
                 labelsBottom = days.mapIndexed { i, d ->
                     when {
                         n <= 14 && i % 2 == 1 -> d.format(dayNum)
-                        n > 14 && i % 7 == 3 -> d.format(dayNum)
+                        n > 14 && i % 7 == 6 -> d.format(dayNum)  // weekly, ending today
                         else -> ""
                     }
                 }

@@ -98,8 +98,10 @@ class BarChart(ctx: Context) : View(ctx) {
                 text.color = Pal.MUTED
                 text.textSize = ctx.dpf(11f)
                 text.typeface = Fonts.MED
-                text.textAlign = Paint.Align.RIGHT
-                c.drawText(averageLabel, width.toFloat(), (y - ctx.dpf(5f)).coerceAtLeast(ctx.dpf(11f)), text)
+                // Left side: the highlighted (today) value sits on the right and
+                // the two labels collide whenever today is near the average.
+                text.textAlign = Paint.Align.LEFT
+                c.drawText(averageLabel, 0f, (y - ctx.dpf(5f)).coerceAtLeast(ctx.dpf(11f)), text)
                 text.textAlign = Paint.Align.CENTER
             }
         }
