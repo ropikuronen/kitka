@@ -93,11 +93,57 @@ class MainActivity : Activity() {
         if (::col.isInitialized) render()
     }
 
+    private var brickWriteMode = false
+
     private fun handleIntent(i: Intent?) {
         when (i?.getStringExtra("open")) {
             "urge" -> page = URGE
             "proof" -> page = TODAY
         }
+        if (i != null && (i.action == android.nfc.NfcAdapter.ACTION_NDEF_DISCOVERED ||
+                i.action == android.nfc.NfcAdapter.ACTION_TECH_DISCOVERED ||
+                i.action == android.nfc.NfcAdapter.ACTION_TAG_DISCOVERED)) {
+            onNfcTag(i)
+        }
+    }
+
+    /** A tag tap: pair it, write it, or toggle Brick mode. Only the paired tag counts. */
+    private fun onNfcTag(i: Intent) {
+        @Suppress("DEPRECATION")
+        val tag = i.getParcelableExtra<android.nfc.Tag>(android.nfc.NfcAdapter.EXTRA_TAG) ?: return
+        val uid = tag.id.joinToString("") { "%02x".format(it) }
+        if (brickWriteMode) {
+            brickWriteMode = false
+            val ok = try {
+                val record = android.nfc.NdefRecord.createUri("finalapp://brick")
+                val msg = android.nfc.NdefMessage(arrayOf(record))
+                val ndef = android.nfc.tech.Ndef.get(tag)
+                if (ndef != null) {
+                    ndef.connect(); ndef.writeNdefMessage(msg); ndef.close(); true
+                } else {
+                    val format = android.nfc.tech.NdefFormatable.get(tag)
+                    if (format != null) { format.connect(); format.format(msg); format.close(); true } else false
+                }
+            } catch (e: Exception) { false }
+            if (ok) {
+                Store.setBrickTag(this, uid)
+                toast("Tag paired. Tap it to lock, tap again to unlock.")
+            } else toast("Could not write that tag. Try another one.")
+            page = RULES; render(); return
+        }
+        val paired = Store.brickTag(this)
+        if (paired.isEmpty()) {
+            Store.setBrickTag(this, uid)
+            toast("Tag paired. Tap it to lock, tap again to unlock.")
+        } else if (uid != paired) {
+            toast("That is not your paired tag.")
+        } else {
+            val on = !Store.brickOn(this)
+            Store.setBrick(this, on)
+            toast(if (on) "Brick mode on. Your apps are locked." else "Brick mode off. Unlocked.")
+        }
+        page = RULES
+        if (::col.isInitialized) render()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -105,8 +151,21 @@ class MainActivity : Activity() {
         outState.putInt("page", page)
     }
 
+    override fun onPause() {
+        super.onPause()
+        try { android.nfc.NfcAdapter.getDefaultAdapter(this)?.disableForegroundDispatch(this) } catch (e: Exception) { }
+    }
+
     override fun onResume() {
         super.onResume()
+        if (brickWriteMode) {
+            try {
+                val pi = android.app.PendingIntent.getActivity(
+                    this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                    android.app.PendingIntent.FLAG_MUTABLE)
+                android.nfc.NfcAdapter.getDefaultAdapter(this)?.enableForegroundDispatch(this, pi, null, null)
+            } catch (e: Exception) { }
+        }
         if (!::col.isInitialized) return
         Proof.schedule(this)
         Thread { Backup.daily(this) }.start()
@@ -685,10 +744,150 @@ class MainActivity : Activity() {
 
     // ---------- Rules ----------
 
+    /**
+     * Brick mode: a physical NFC tag is the key. Tap to lock the chosen apps
+     * with no way through, tap again to unlock. Device admin stops the app
+     * being uninstalled on impulse. A lost tag can be bypassed only after a
+     * one-hour delay.
+     */
+    private fun brickCard() {
+        col.addView(label("Brick mode"))
+        val c = card(top = 0)
+        val on = Store.brickOn(this)
+        val paired = Store.brickTag(this).isNotEmpty()
+        val nfc = android.nfc.NfcAdapter.getDefaultAdapter(this)
+        c.addView(tv(when {
+            nfc == null -> "This phone has no NFC."
+            on -> "Brick mode is ON. Your apps are locked."
+            paired -> "Brick mode is off. Tap your tag to lock."
+            else -> "Pair an NFC tag to use Brick mode."
+        }, 17f, Pal.INK, Fonts.BOLD))
+        c.addView(tv("Tap the tag to lock your chosen apps completely. There is no Continue button. Only tapping the same tag again unlocks them, so leave the tag somewhere you have to walk to.",
+            14f, Pal.MUTED).apply { setPadding(0, dp(8), 0, 0) })
+        if (nfc != null && !nfc.isEnabled) {
+            c.addView(tv("NFC is turned off in Settings. Turn it on to use the tag.", 14f, Pal.MUTED).apply { setPadding(0, dp(8), 0, 0) })
+        }
+        if (nfc != null) {
+            c.addView(button(if (brickWriteMode) "Now tap the tag to your phone…" else if (paired) "Pair a different tag" else "Pair a tag", primary = !paired) {
+                brickWriteMode = true
+                toast("Tap the tag to the back of your phone.")
+                render()
+                // Foreground dispatch is armed in onResume; re-arm right away too.
+                try {
+                    val pi = android.app.PendingIntent.getActivity(
+                        this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                        android.app.PendingIntent.FLAG_MUTABLE)
+                    nfc.enableForegroundDispatch(this, pi, null, null)
+                } catch (e: Exception) { }
+            }.apply { (layoutParams as LinearLayout.LayoutParams).topMargin = dp(16) })
+        }
+        if (on) {
+            val unlockAt = Store.brickUnlockAt(this)
+            if (unlockAt > System.currentTimeMillis()) {
+                val mins = ((unlockAt - System.currentTimeMillis()) / 60_000).toInt() + 1
+                c.addView(tv("Emergency unlock in about $mins min.", 14f, Pal.MUTED).apply { setPadding(0, dp(16), 0, 0) })
+            } else {
+                c.addView(button("Tag lost? Emergency unlock in 1 hour", primary = false) {
+                    Store.requestBrickUnlock(this, 60 * 60_000L)
+                    toast("Emergency unlock starts in 1 hour.")
+                    render()
+                }.apply { (layoutParams as LinearLayout.LayoutParams).topMargin = dp(12) })
+            }
+        }
+        col.addView(c)
+    }
+
+    /**
+     * Night mode: during the night window only calls, messages, WhatsApp and
+     * the alarm clock work. Everything else is locked, browsers and Settings
+     * included. While it is locking, the settings cannot be changed here;
+     * an emergency unlock takes effect after one hour.
+     */
+    private fun nightCard() {
+        col.addView(label("Night mode"))
+        val c = card(top = 0)
+        val enabled = Store.nightEnabled(this)
+        val active = Store.nightActive(this)
+        val start = Store.nightStartMin(this); val end = Store.nightEndMin(this)
+        fun hhmm(m: Int) = String.format(EN, "%02d:%02d", m / 60, m % 60)
+        c.addView(tv(when {
+            active -> "Night mode is ON until ${hhmm(end)}."
+            enabled -> "Night mode ${hhmm(start)} to ${hhmm(end)}."
+            else -> "Night mode is off."
+        }, 17f, Pal.INK, Fonts.BOLD))
+        c.addView(tv("At night only calls, messages, WhatsApp and the alarm clock work. Everything else is locked, browsers and Settings included. There is no Continue button.",
+            14f, Pal.MUTED).apply { setPadding(0, dp(8), 0, 0) })
+        if (active) {
+            val unlockAt = Store.nightUnlockAt(this)
+            if (unlockAt > System.currentTimeMillis()) {
+                val mins = ((unlockAt - System.currentTimeMillis()) / 60_000).toInt() + 1
+                c.addView(tv("Emergency unlock in about $mins min.", 14f, Pal.MUTED).apply { setPadding(0, dp(16), 0, 0) })
+            } else {
+                c.addView(button("Emergency unlock in 1 hour", primary = false) {
+                    Store.requestNightUnlock(this, 60 * 60_000L)
+                    toast("Emergency unlock starts in 1 hour.")
+                    render()
+                }.apply { (layoutParams as LinearLayout.LayoutParams).topMargin = dp(16) })
+            }
+            c.addView(tv("Times and on/off can be changed in the daytime.", 14f, Pal.MUTED).apply { setPadding(0, dp(12), 0, 0) })
+        } else {
+            c.addView(button(if (enabled) "Turn off night mode" else "Turn on night mode", primary = !enabled) {
+                Store.setNightEnabled(this, !enabled)
+                render()
+            }.apply { (layoutParams as LinearLayout.LayoutParams).topMargin = dp(16) })
+            c.addView(button("Starts ${hhmm(start)}", primary = false) {
+                android.app.TimePickerDialog(this, android.R.style.Theme_DeviceDefault_Dialog_Alert,
+                    { _, h, m -> Store.setNightTimes(this, h * 60 + m, end); render() },
+                    start / 60, start % 60, true).show()
+            }.apply { (layoutParams as LinearLayout.LayoutParams).topMargin = dp(12) })
+            c.addView(button("Ends ${hhmm(end)}", primary = false) {
+                android.app.TimePickerDialog(this, android.R.style.Theme_DeviceDefault_Dialog_Alert,
+                    { _, h, m -> Store.setNightTimes(this, start, h * 60 + m); render() },
+                    end / 60, end % 60, true).show()
+            }.apply { (layoutParams as LinearLayout.LayoutParams).topMargin = dp(12) })
+        }
+        col.addView(c)
+    }
+
+    /**
+     * Uninstall protection: device admin with no policies. Android will not
+     * uninstall FinalApp while it is active, and the uninstall confirmation
+     * is blocked. Deactivating it in Settings is still possible in the
+     * daytime — deliberate friction, not a prison. At night Settings itself
+     * is locked by night mode.
+     */
+    private fun uninstallCard() {
+        col.addView(label("Uninstall protection"))
+        val c = card(top = 0)
+        val dpm = getSystemService(android.app.admin.DevicePolicyManager::class.java)
+        val admin = android.content.ComponentName(this, AdminReceiver::class.java)
+        val adminOn = dpm?.isAdminActive(admin) == true
+        c.addView(tv(if (adminOn) "Uninstall protection is on."
+            else "Uninstall protection is off.", 17f, Pal.INK, Fonts.BOLD))
+        c.addView(tv(if (adminOn) "FinalApp cannot be deleted while it is active, and the uninstall screen is blocked. Turning it off in Settings is still possible in the daytime — that walk is the point."
+            else "Turning it on stops FinalApp being deleted in a weak moment. It gets no other powers.",
+            14f, Pal.MUTED).apply { setPadding(0, dp(8), 0, 0) })
+        if (!adminOn) {
+            c.addView(button("Turn on uninstall protection", primary = true) {
+                try {
+                    startActivity(Intent(android.app.admin.DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN)
+                        .putExtra(android.app.admin.DevicePolicyManager.EXTRA_DEVICE_ADMIN, admin)
+                        .putExtra(android.app.admin.DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+                            "Stops FinalApp being uninstalled on impulse. It gets no other powers."))
+                } catch (e: Exception) { toast("Could not open that setting.") }
+            }.apply { (layoutParams as LinearLayout.LayoutParams).topMargin = dp(16) })
+        }
+        col.addView(c)
+    }
+
     private fun renderRules() {
         header()
         pageTitle("Rules")
         col.addView(tv("Stricter right away. Easier only after 24 hours.", 15f, Pal.MUTED).apply { setPadding(0, dp(4), 0, 0) })
+
+        nightCard()
+        brickCard()
+        uninstallCard()
 
         col.addView(label("Apps"))
         val list = card(top = 0, pad = 0).apply { setPadding(dp(16), 0, dp(16), 0) }

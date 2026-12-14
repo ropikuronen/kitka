@@ -98,7 +98,7 @@ class KitkaService : AccessibilityService() {
         val e = event ?: return
         val pkg = e.packageName?.toString() ?: return
         when (e.eventType) {
-            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> { onWindow(pkg); if (pkg in BROWSERS) checkBrowser(pkg, true) }
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> { onWindow(pkg, e.className?.toString() ?: ""); if (pkg in BROWSERS) checkBrowser(pkg, true) }
             AccessibilityEvent.TYPE_VIEW_SCROLLED -> onScroll(pkg, e)
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> if (pkg in BROWSERS) checkBrowser(pkg, false)
         }
@@ -168,7 +168,37 @@ class KitkaService : AccessibilityService() {
         }
     }
 
-    private fun onWindow(pkg: String) {
+    /** The only apps that work in night mode: calls, messages, WhatsApp, alarm. */
+    private val NIGHT_ALLOWED = setOf(
+        // dialer / in-call
+        "com.samsung.android.dialer", "com.google.android.dialer", "com.android.dialer",
+        "com.samsung.android.incallui", "com.android.incallui", "com.samsung.android.app.telephonyui",
+        // messages
+        "com.google.android.apps.messaging", "com.samsung.android.messaging", "com.android.mms",
+        // WhatsApp
+        "com.whatsapp",
+        // alarm clock
+        "com.sec.android.app.clockpackage", "com.google.android.deskclock", "com.android.deskclock"
+    )
+
+    private var homePkg: String? = null
+
+    private fun isHome(pkg: String): Boolean {
+        if (homePkg == null) {
+            try {
+                homePkg = packageManager.resolveActivity(
+                    Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)?.activityInfo?.packageName
+            } catch (e: Exception) { }
+        }
+        return pkg == homePkg
+    }
+
+    private fun uninstallProtectionOn(): Boolean = try {
+        val dpm = getSystemService(android.app.admin.DevicePolicyManager::class.java)
+        dpm?.isAdminActive(android.content.ComponentName(this, AdminReceiver::class.java)) == true
+    } catch (e: Exception) { false }
+
+    private fun onWindow(pkg: String, cls: String = "") {
         if (pkg in ignored) return
 
         if (overlay != null && pkg != overlayPkg) {
@@ -180,14 +210,40 @@ class KitkaService : AccessibilityService() {
         val now = System.currentTimeMillis()
         val inSession = sessionPkg == pkg && sessionEnd > now
         if (!inSession) hideTimer()
+        if (overlay != null) return
 
-        if (overlay != null || pkg !in Targets.active(this)) return
+        // Uninstall guard: while uninstall protection (device admin) is on, the
+        // system uninstall confirmation is blocked. Installing/updating apps
+        // (including FinalApp itself) is not touched. Bank mode is unaffected:
+        // it turns Accessibility off, so this service is not running then.
+        if (pkg in PACKAGE_INSTALLERS && cls.contains("Uninstall", ignoreCase = true) && uninstallProtectionOn()) {
+            showUninstallBlocked(pkg)
+            return
+        }
+
+        // Night mode: whitelist lock. Everything except calls, messages,
+        // WhatsApp and the alarm is locked — browsers and Settings included,
+        // so device admin cannot be deactivated at night either.
+        if (Store.nightActive(this)) {
+            if (pkg in NIGHT_ALLOWED || pkg == packageName || isHome(pkg)) return
+            hideTimer()
+            showNightLocked(pkg)
+            return
+        }
+
+        if (pkg !in Targets.active(this)) return
         when {
+            Store.brickOn(this) -> showBrickLocked(pkg)
             Store.lockedUntil(this, pkg) > now -> showLocked(pkg)
             inSession -> showTimer()
             else -> showGate(pkg)
         }
     }
+
+    private val PACKAGE_INSTALLERS = setOf(
+        "com.android.packageinstaller", "com.google.android.packageinstaller",
+        "com.samsung.android.packageinstaller"
+    )
 
     private var lastSingle = -1
     private var lastSingleCls = ""
@@ -375,6 +431,57 @@ class KitkaService : AccessibilityService() {
         col.addView(c)
         col.addView(button("OK", primary = true) { hideOverlay() }.apply { (layoutParams as LinearLayout.LayoutParams).topMargin = dp(32) })
         addOverlay(root, null, gate = false)
+    }
+
+    /** Brick mode: no way through. Only the physical tag unlocks. */
+    private fun showBrickLocked(pkg: String) {
+        Db.get(this).log(pkg, Ev.ATTEMPT)
+        val name = appLabel(pkg)
+        val (root, col) = frame()
+        col.addView(tv("$name is locked.", 36f, Pal.INK, Fonts.BOLD))
+        col.addView(tv("Brick mode is on. Tap your tag to unlock.", 18f, Pal.MUTED).apply { setPadding(0, dp(10), 0, 0) })
+        col.addView(button("Close", primary = true) {
+            hideOverlay()
+            performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+        }.apply { (layoutParams as LinearLayout.LayoutParams).topMargin = dp(36) })
+        col.addView(button("Ride out the urge", primary = false) {
+            hideOverlay()
+            performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+            startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("open", "urge"))
+        })
+        addOverlay(root, pkg, gate = false)
+    }
+
+    /** Night mode: no way through until morning. Only the whitelist works. */
+    private fun showNightLocked(pkg: String) {
+        Db.get(this).log(pkg, Ev.ATTEMPT)
+        val endMin = Store.nightEndMin(this)
+        val until = String.format(EN, "%02d:%02d", endMin / 60, endMin % 60)
+        val (root, col) = frame()
+        col.addView(tv("Night mode.", 36f, Pal.INK, Fonts.BOLD))
+        col.addView(tv("Only calls, messages, WhatsApp and alarm until $until.", 18f, Pal.MUTED).apply { setPadding(0, dp(10), 0, 0) })
+        col.addView(button("Close", primary = true) {
+            hideOverlay()
+            performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+        }.apply { (layoutParams as LinearLayout.LayoutParams).topMargin = dp(36) })
+        col.addView(button("Ride out the urge", primary = false) {
+            hideOverlay()
+            performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+            startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("open", "urge"))
+        })
+        addOverlay(root, pkg, gate = false)
+    }
+
+    /** Uninstall protection is on: the uninstall confirmation does not get through. */
+    private fun showUninstallBlocked(pkg: String) {
+        val (root, col) = frame()
+        col.addView(tv("Uninstall protection is on.", 36f, Pal.INK, Fonts.BOLD))
+        col.addView(tv("FinalApp cannot be deleted while it is active. That was the deal you made with yourself.", 18f, Pal.MUTED).apply { setPadding(0, dp(10), 0, 0) })
+        col.addView(button("Close", primary = true) {
+            hideOverlay()
+            performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+        }.apply { (layoutParams as LinearLayout.LayoutParams).topMargin = dp(36) })
+        addOverlay(root, pkg, gate = false)
     }
 
     private fun showLocked(pkg: String) {

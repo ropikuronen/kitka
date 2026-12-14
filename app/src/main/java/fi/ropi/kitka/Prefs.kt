@@ -90,6 +90,97 @@ object Store {
     fun lockedUntil(ctx: Context, pkg: String) = p(ctx).getLong("lock_$pkg", 0L)
     fun lock(ctx: Context, pkg: String, until: Long) = p(ctx).edit().putLong("lock_$pkg", until).apply()
 
+    /**
+     * Brick mode: a physical NFC tag is the key. Tapping it locks the chosen
+     * apps with no way through; tapping it again unlocks. If the tag is lost,
+     * an emergency unlock can be requested, but it only takes effect after a
+     * delay, so it cannot be used on impulse.
+     */
+    fun brickOn(ctx: Context): Boolean {
+        val pr = p(ctx)
+        if (!pr.getBoolean("brick_on", false)) return false
+        val unlockAt = pr.getLong("brick_unlock_at", 0L)
+        if (unlockAt > 0 && System.currentTimeMillis() >= unlockAt) {
+            pr.edit().putBoolean("brick_on", false).remove("brick_unlock_at").apply()
+            return false
+        }
+        return true
+    }
+    fun setBrick(ctx: Context, on: Boolean) = p(ctx).edit()
+        .putBoolean("brick_on", on)
+        .putLong("brick_since", if (on) System.currentTimeMillis() else 0L)
+        .remove("brick_unlock_at").apply()
+    fun brickSince(ctx: Context) = p(ctx).getLong("brick_since", 0L)
+    fun brickTag(ctx: Context): String = p(ctx).getString("brick_tag", "") ?: ""
+    fun setBrickTag(ctx: Context, uid: String) = p(ctx).edit().putString("brick_tag", uid).apply()
+    fun brickUnlockAt(ctx: Context) = p(ctx).getLong("brick_unlock_at", 0L)
+    fun requestBrickUnlock(ctx: Context, delayMs: Long) =
+        p(ctx).edit().putLong("brick_unlock_at", System.currentTimeMillis() + delayMs).apply()
+
+    /**
+     * Night mode: during the night window only calls, messages, WhatsApp and
+     * the alarm clock work; everything else is locked, browsers included.
+     * Times are minutes after midnight; the window may cross midnight.
+     * An emergency unlock can be requested, but it only takes effect after a
+     * delay and lasts until the end of that night, so it cannot be used on
+     * impulse in a weak moment.
+     */
+    fun nightEnabled(ctx: Context) = p(ctx).getBoolean("night_on", false)
+    fun setNightEnabled(ctx: Context, on: Boolean) = p(ctx).edit().putBoolean("night_on", on).apply()
+    fun nightStartMin(ctx: Context) = p(ctx).getInt("night_start", 23 * 60)
+    fun nightEndMin(ctx: Context) = p(ctx).getInt("night_end", 7 * 60)
+    fun setNightTimes(ctx: Context, startMin: Int, endMin: Int) =
+        p(ctx).edit().putInt("night_start", startMin).putInt("night_end", endMin).apply()
+
+    /** Is [nowMin] (minutes after midnight) inside the night window? */
+    fun nightWindowContains(startMin: Int, endMin: Int, nowMin: Int): Boolean = when {
+        startMin == endMin -> false
+        startMin < endMin -> nowMin in startMin until endMin
+        else -> nowMin >= startMin || nowMin < endMin   // crosses midnight
+    }
+
+    /** Epoch ms when the current night window ends, or 0 if not in a window. */
+    fun nightWindowEndAt(ctx: Context, nowMs: Long = System.currentTimeMillis()): Long {
+        val start = nightStartMin(ctx); val end = nightEndMin(ctx)
+        if (start == end) return 0L
+        val z = java.time.ZoneId.systemDefault()
+        val now = java.time.Instant.ofEpochMilli(nowMs).atZone(z)
+        val nowMin = now.hour * 60 + now.minute
+        if (!nightWindowContains(start, end, nowMin)) return 0L
+        var endAt = now.toLocalDate().atTime(end / 60, end % 60).atZone(z)
+        if (!endAt.isAfter(now)) endAt = endAt.plusDays(1)
+        return endAt.toInstant().toEpochMilli()
+    }
+
+    fun nightUnlockAt(ctx: Context) = p(ctx).getLong("night_unlock_at", 0L)
+
+    /** Emergency unlock: takes effect after [delayMs], lasts to the end of tonight's window. */
+    fun requestNightUnlock(ctx: Context, delayMs: Long) {
+        val until = nightWindowEndAt(ctx)
+        p(ctx).edit()
+            .putLong("night_unlock_at", System.currentTimeMillis() + delayMs)
+            .putLong("night_unlock_until", if (until > 0) until else System.currentTimeMillis() + delayMs)
+            .apply()
+    }
+
+    /** Night mode is locking right now (enabled, inside window, no emergency unlock in effect). */
+    fun nightActive(ctx: Context): Boolean {
+        if (!nightEnabled(ctx)) return false
+        val nowMs = System.currentTimeMillis()
+        val z = java.time.ZoneId.systemDefault()
+        val now = java.time.Instant.ofEpochMilli(nowMs).atZone(z)
+        if (!nightWindowContains(nightStartMin(ctx), nightEndMin(ctx), now.hour * 60 + now.minute)) return false
+        val pr = p(ctx)
+        val unlockAt = pr.getLong("night_unlock_at", 0L)
+        val unlockUntil = pr.getLong("night_unlock_until", 0L)
+        if (unlockAt > 0 && nowMs >= unlockUntil) {
+            pr.edit().remove("night_unlock_at").remove("night_unlock_until").apply()
+        } else if (unlockAt > 0 && nowMs >= unlockAt) {
+            return false   // emergency unlock in effect for the rest of the night
+        }
+        return true
+    }
+
     /** Service on/off log for the Daily Proof. "off|start|end" entries. */
     fun markServiceOn(ctx: Context) {
         val pr = p(ctx)
