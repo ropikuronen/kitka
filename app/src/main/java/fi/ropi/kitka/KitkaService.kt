@@ -82,6 +82,9 @@ class KitkaService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        connectedAt = System.currentTimeMillis()
+        // No grace period on (re)start: protection already on means guard on.
+        lastAdminActive = uninstallProtectionOn()
         wm = getSystemService(WindowManager::class.java)
         val p = getSharedPreferences("kitka", Context.MODE_PRIVATE)
         if (!p.contains("since")) p.edit().putLong("since", System.currentTimeMillis()).apply()
@@ -98,9 +101,16 @@ class KitkaService : AccessibilityService() {
         val e = event ?: return
         val pkg = e.packageName?.toString() ?: return
         when (e.eventType) {
-            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> { onWindow(pkg, e.className?.toString() ?: ""); if (pkg in BROWSERS) checkBrowser(pkg, true) }
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                onWindow(pkg, e.className?.toString() ?: "")
+                if (pkg in BROWSERS) checkBrowser(pkg, true)
+                if (pkg in SETTINGS_PKGS) checkSettingsGuard(pkg, e.className?.toString() ?: "", force = true)
+            }
             AccessibilityEvent.TYPE_VIEW_SCROLLED -> onScroll(pkg, e)
-            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> if (pkg in BROWSERS) checkBrowser(pkg, false)
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
+                if (pkg in BROWSERS) checkBrowser(pkg, false)
+                if (pkg in SETTINGS_PKGS) checkSettingsGuard(pkg, e.className?.toString() ?: "", force = false)
+            }
         }
     }
 
@@ -197,6 +207,87 @@ class KitkaService : AccessibilityService() {
         val dpm = getSystemService(android.app.admin.DevicePolicyManager::class.java)
         dpm?.isAdminActive(android.content.ComponentName(this, AdminReceiver::class.java)) == true
     } catch (e: Exception) { false }
+
+    // ---------- always-on Settings guard ----------
+
+    private val SETTINGS_PKGS = setOf("com.android.settings", "com.samsung.android.settings")
+
+    private var connectedAt = 0L
+    private var lastAdminActive = false
+    private var adminActivatedAt = 0L
+    private var lastGuardCheck = 0L
+
+    /**
+     * While uninstall protection (device admin) is on, the Settings screens
+     * that could undo FinalApp are blocked at all times, not only at night:
+     * device admin deactivation, FinalApp's app-info screen (uninstall /
+     * force stop) and the accessibility screen where this service could be
+     * turned off. Every other Settings screen works normally.
+     *
+     * Detection is text-based: the screen must mention FinalApp AND carry a
+     * danger phrase (English or Finnish). Single-word labels like
+     * "Uninstall" / "Poista" only count as a whole node text, so sentences
+     * merely mentioning uninstalling (e.g. the activation explanation) do
+     * not trigger it. Only Settings windows are scanned, throttled, with a
+     * capped node walk; nothing is saved or sent.
+     *
+     * Bank mode still works: it turns Accessibility off from inside the
+     * app, and while the service is off this guard does not run at all, so
+     * re-enabling Accessibility in Settings afterwards is unguarded. A
+     * short grace period after the service connects (just re-enabled) and
+     * after protection is first activated keeps the guard from firing on
+     * the very screen the user just used to turn things on.
+     */
+    private fun checkSettingsGuard(pkg: String, cls: String, force: Boolean) {
+        if (overlay != null) return
+        val now = System.currentTimeMillis()
+        if (!force && now - lastGuardCheck < 400) return
+        lastGuardCheck = now
+
+        val adminOn = uninstallProtectionOn()
+        if (adminOn && !lastAdminActive) adminActivatedAt = now
+        lastAdminActive = adminOn
+        if (!adminOn) return
+        if (now - adminActivatedAt < 15_000) return   // just turned protection on
+
+        val root = try { rootInActiveWindow } catch (e: Exception) { null } ?: return
+        if (root.packageName?.toString() !in SETTINGS_PKGS) return
+
+        val texts = ArrayList<String>()
+        collectTexts(root, texts, intArrayOf(400))
+        if (texts.none { it.contains("finalapp") }) return
+
+        val joined = texts.joinToString("\n")
+        val clsLower = cls.lowercase()
+        val adminScreen = joined.contains("deactivate") || joined.contains("poista käytöstä") ||
+            joined.contains("device admin") || joined.contains("laitevalvoja") ||
+            clsLower.contains("deviceadmin")
+        val appInfoScreen = texts.any { it == "uninstall" || it == "poista" } ||
+            joined.contains("poista asennus") || joined.contains("force stop") ||
+            joined.contains("pakota lopetus") || joined.contains("pakota pysäytys") ||
+            clsLower.contains("installedappdetails") || clsLower.contains("appinfo")
+        // Grace right after connecting: the user just turned Accessibility
+        // back on (e.g. after bank mode) and is still on that screen.
+        val accessibilityScreen = now - connectedAt >= 10_000 && (
+            joined.contains("accessibility") || joined.contains("esteettömyys") ||
+            joined.contains("helppokäyttö") || joined.contains("use finalapp") ||
+            joined.contains("käytä finalapp") || joined.contains("allow finalapp") ||
+            joined.contains("salli finalapp") || clsLower.contains("accessibility"))
+
+        if (adminScreen || appInfoScreen || accessibilityScreen) showProtectedBlocked(pkg)
+    }
+
+    /** Collects visible texts and content descriptions, lowercased, capped. */
+    private fun collectTexts(node: android.view.accessibility.AccessibilityNodeInfo, out: MutableList<String>, budget: IntArray) {
+        if (budget[0]-- <= 0) return
+        node.text?.toString()?.trim()?.lowercase()?.let { if (it.isNotEmpty()) out.add(it) }
+        node.contentDescription?.toString()?.trim()?.lowercase()?.let { if (it.isNotEmpty()) out.add(it) }
+        for (i in 0 until node.childCount) {
+            val child = try { node.getChild(i) } catch (e: Exception) { null } ?: continue
+            collectTexts(child, out, budget)
+            if (budget[0] <= 0) return
+        }
+    }
 
     private fun onWindow(pkg: String, cls: String = "") {
         if (pkg in ignored) return
@@ -481,6 +572,23 @@ class KitkaService : AccessibilityService() {
             hideOverlay()
             performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
         }.apply { (layoutParams as LinearLayout.LayoutParams).topMargin = dp(36) })
+        addOverlay(root, pkg, gate = false)
+    }
+
+    /** Settings guard: the screens that could undo FinalApp do not get through. */
+    private fun showProtectedBlocked(pkg: String) {
+        val (root, col) = frame()
+        col.addView(tv("FinalApp is protected.", 36f, Pal.INK, Fonts.BOLD))
+        col.addView(tv("Uninstall protection is on. This screen stays closed — that was the deal you made with yourself.", 18f, Pal.MUTED).apply { setPadding(0, dp(10), 0, 0) })
+        col.addView(button("Close", primary = true) {
+            hideOverlay()
+            performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+        }.apply { (layoutParams as LinearLayout.LayoutParams).topMargin = dp(36) })
+        col.addView(button("Ride out the urge", primary = false) {
+            hideOverlay()
+            performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+            startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("open", "urge"))
+        })
         addOverlay(root, pkg, gate = false)
     }
 

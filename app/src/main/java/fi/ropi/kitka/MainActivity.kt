@@ -851,10 +851,10 @@ class MainActivity : Activity() {
 
     /**
      * Uninstall protection: device admin with no policies. Android will not
-     * uninstall FinalApp while it is active, and the uninstall confirmation
-     * is blocked. Deactivating it in Settings is still possible in the
-     * daytime — deliberate friction, not a prison. At night Settings itself
-     * is locked by night mode.
+     * uninstall FinalApp while it is active, the uninstall confirmation is
+     * blocked, and the always-on Settings guard blocks the screens that
+     * could deactivate it, turn off Accessibility or uninstall FinalApp.
+     * At night Settings itself is locked by night mode.
      */
     private fun uninstallCard() {
         col.addView(label("Uninstall protection"))
@@ -864,8 +864,8 @@ class MainActivity : Activity() {
         val adminOn = dpm?.isAdminActive(admin) == true
         c.addView(tv(if (adminOn) "Uninstall protection is on."
             else "Uninstall protection is off.", 17f, Pal.INK, Fonts.BOLD))
-        c.addView(tv(if (adminOn) "FinalApp cannot be deleted while it is active, and the uninstall screen is blocked. Turning it off in Settings is still possible in the daytime — that walk is the point."
-            else "Turning it on stops FinalApp being deleted in a weak moment. It gets no other powers.",
+        c.addView(tv(if (adminOn) "FinalApp cannot be deleted while it is active. The Settings guard is always on: the screens that could deactivate this, turn off Accessibility or uninstall FinalApp are blocked, day and night."
+            else "Turning it on stops FinalApp being deleted in a weak moment. The Settings guard then blocks the screens that could undo it, day and night. It gets no other powers.",
             14f, Pal.MUTED).apply { setPadding(0, dp(8), 0, 0) })
         if (!adminOn) {
             c.addView(button("Turn on uninstall protection", primary = true) {
