@@ -341,8 +341,17 @@ class MainActivity : Activity() {
         if (bankIntent != null && Perms.accessibility(this)) {
             val bc = card()
             bc.addView(tv("Your bank", 13f, Pal.MUTED, Fonts.MED))
-            bc.addView(small("Danske Bank will not open while FinalApp's Accessibility is on. This turns the pause off and opens your bank. Turn the pause back on here afterwards."))
+            if (BankAuto.hasGrant(this)) {
+                bc.addView(small("Danske Bank will not open while FinalApp's Accessibility is on. This turns the pause off and opens your bank. The pause turns itself back on about 15 seconds after you leave the bank app."))
+            } else {
+                bc.addView(small("Danske Bank will not open while FinalApp's Accessibility is on. This turns the pause off and opens your bank. Turn the pause back on here afterwards.\n\nAutomatic return is off. Grant it once from a computer:\n" + BankAuto.ADB_COMMAND))
+                bc.addView(button("Copy the adb command", primary = false) {
+                    Perms.copy(this, BankAuto.ADB_COMMAND)
+                    toast("Copied.")
+                })
+            }
             bc.addView(button("Turn off pause and open Danske Bank", primary = false) {
+                if (BankAuto.hasGrant(this)) BankWatchService.start(this)
                 KitkaService.disableForBank()
                 window.decorView.postDelayed({
                     try { startActivity(bankIntent) } catch (e: Exception) { toast("Could not open Danske Bank.") }
