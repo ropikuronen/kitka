@@ -48,8 +48,10 @@ class Stats(
             val today = LocalDate.now()
             val z = ZoneId.systemDefault()
             val counts = Db.get(ctx).counts(today.minusDays(7))
-            val logged = counts.values.flatMap { it.keys }.toSet()
-            val all = targets + logged
+            // Minutes count the chosen apps only. Event logs also contain browsers
+            // and night-locked apps; adding those packages here would count their
+            // whole usage as social media.
+            val all = targets
             val days = (0..7).map { i ->
                 val d = today.minusDays(i.toLong())
                 val (s, e) = Usage.dayBounds(d)
@@ -62,7 +64,9 @@ class Stats(
             for ((k, v) in saved) runCatching { history[LocalDate.parse(k)] = v }
             if (usage) history[today] = days[0].totalMin
 
-            val complete = (1..7).mapNotNull { history[today.minusDays(it.toLong())] }
+            // Average from the same live day totals the chart draws, so the
+            // dashed line can never disagree with the bars.
+            val complete = days.drop(1).map { it.totalMin }
             val avg7 = if (complete.isNotEmpty()) complete.sum() / complete.size.toFloat() else 0f
 
             val weekStart = today.minusDays(6).atStartOfDay(z).toInstant().toEpochMilli()

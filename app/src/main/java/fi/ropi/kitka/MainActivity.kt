@@ -332,7 +332,7 @@ class MainActivity : Activity() {
         val won = s.wonBackMin
         val wonText = when { won == null -> "–"; won >= 0 -> "+${fmtMin(won)}"; else -> "−${fmtMin(-won)}" }
         val rate = if (s.weekGates > 0) "${s.weekClosed * 100 / s.weekGates} %" else "–"
-        w.addView(row(metric(wonText, "won back"), metric(rate, "pauses closed")).apply { setPadding(0, dp(8), 0, 0) })
+        w.addView(row(metric(wonText, if (won != null && won < 0) "more than before" else "won back"), metric(rate, "pauses closed")).apply { setPadding(0, dp(8), 0, 0) })
         if (won == null) w.addView(small("Shown after your first full day with FinalApp."))
         col.addView(w); tourTargets["W"] = w
 
@@ -791,17 +791,7 @@ class MainActivity : Activity() {
             }.apply { (layoutParams as LinearLayout.LayoutParams).topMargin = dp(16) })
         }
         if (on) {
-            val unlockAt = Store.brickUnlockAt(this)
-            if (unlockAt > System.currentTimeMillis()) {
-                val mins = ((unlockAt - System.currentTimeMillis()) / 60_000).toInt() + 1
-                c.addView(tv("Emergency unlock in about $mins min.", 14f, Pal.MUTED).apply { setPadding(0, dp(16), 0, 0) })
-            } else {
-                c.addView(button("Tag lost? Emergency unlock in 1 hour", primary = false) {
-                    Store.requestBrickUnlock(this, 60 * 60_000L)
-                    toast("Emergency unlock starts in 1 hour.")
-                    render()
-                }.apply { (layoutParams as LinearLayout.LayoutParams).topMargin = dp(12) })
-            }
+            c.addView(tv("No emergency override. Only your paired tag unlocks this.", 14f, Pal.MUTED).apply { setPadding(0, dp(16), 0, 0) })
         }
         col.addView(c)
     }
@@ -827,18 +817,7 @@ class MainActivity : Activity() {
         c.addView(tv("At night only calls, messages, WhatsApp and the alarm clock work. Everything else is locked, browsers and Settings included. There is no Continue button.",
             14f, Pal.MUTED).apply { setPadding(0, dp(8), 0, 0) })
         if (active) {
-            val unlockAt = Store.nightUnlockAt(this)
-            if (unlockAt > System.currentTimeMillis()) {
-                val mins = ((unlockAt - System.currentTimeMillis()) / 60_000).toInt() + 1
-                c.addView(tv("Emergency unlock in about $mins min.", 14f, Pal.MUTED).apply { setPadding(0, dp(16), 0, 0) })
-            } else {
-                c.addView(button("Emergency unlock in 1 hour", primary = false) {
-                    Store.requestNightUnlock(this, 60 * 60_000L)
-                    toast("Emergency unlock starts in 1 hour.")
-                    render()
-                }.apply { (layoutParams as LinearLayout.LayoutParams).topMargin = dp(16) })
-            }
-            c.addView(tv("Times and on/off can be changed in the daytime.", 14f, Pal.MUTED).apply { setPadding(0, dp(12), 0, 0) })
+            c.addView(tv("No emergency override. Times and on/off can be changed in the daytime.", 14f, Pal.MUTED).apply { setPadding(0, dp(12), 0, 0) })
         } else {
             c.addView(button(if (enabled) "Turn off night mode" else "Turn on night mode", primary = !enabled) {
                 Store.setNightEnabled(this, !enabled)

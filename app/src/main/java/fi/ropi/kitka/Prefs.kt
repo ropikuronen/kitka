@@ -97,14 +97,8 @@ object Store {
      * delay, so it cannot be used on impulse.
      */
     fun brickOn(ctx: Context): Boolean {
-        val pr = p(ctx)
-        if (!pr.getBoolean("brick_on", false)) return false
-        val unlockAt = pr.getLong("brick_unlock_at", 0L)
-        if (unlockAt > 0 && System.currentTimeMillis() >= unlockAt) {
-            pr.edit().putBoolean("brick_on", false).remove("brick_unlock_at").apply()
-            return false
-        }
-        return true
+        // No emergency override: only the paired tag turns Brick mode off.
+        return p(ctx).getBoolean("brick_on", false)
     }
     fun setBrick(ctx: Context, on: Boolean) = p(ctx).edit()
         .putBoolean("brick_on", on)
@@ -170,14 +164,7 @@ object Store {
         val z = java.time.ZoneId.systemDefault()
         val now = java.time.Instant.ofEpochMilli(nowMs).atZone(z)
         if (!nightWindowContains(nightStartMin(ctx), nightEndMin(ctx), now.hour * 60 + now.minute)) return false
-        val pr = p(ctx)
-        val unlockAt = pr.getLong("night_unlock_at", 0L)
-        val unlockUntil = pr.getLong("night_unlock_until", 0L)
-        if (unlockAt > 0 && nowMs >= unlockUntil) {
-            pr.edit().remove("night_unlock_at").remove("night_unlock_until").apply()
-        } else if (unlockAt > 0 && nowMs >= unlockAt) {
-            return false   // emergency unlock in effect for the rest of the night
-        }
+        // No emergency override: the window ends at the set time, not before.
         return true
     }
 
@@ -269,7 +256,9 @@ object Store {
     fun saveDayTotals(ctx: Context, add: Map<String, Long>) {
         val cur = dayTotals(ctx).toMutableMap()
         var changed = false
-        for ((k, v) in add) if (cur[k] == null) { cur[k] = v; changed = true }
+        // Complete days are recalculated live; overwrite so a stale first
+        // value cannot keep disagreeing with the chart.
+        for ((k, v) in add) if (cur[k] != v) { cur[k] = v; changed = true }
         if (changed) p(ctx).edit().putStringSet("day_totals", cur.map { "${it.key}|${it.value}" }.toHashSet()).apply()
     }
 }
