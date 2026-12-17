@@ -59,6 +59,7 @@ async function syncNow() {
     if ((Date.now() - new Date(date).getTime()) / 86400000 > 40) continue;
     days[date] = { integerValue: String(Math.floor((all[k].total || 0) / 60)) };
   }
+  if (!days[today]) days[today] = { integerValue: "0" };
   await fb("PATCH", "/groups/" + code + "/members/" + uid, {
     fields: {
       name: { stringValue: "PC" },
