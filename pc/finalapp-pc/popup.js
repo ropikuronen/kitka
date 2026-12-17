@@ -28,8 +28,7 @@
       .catch(e => showSync("Sync failed: " + e.message));
   }
   else showSync("No code yet: create a league in FinalApp on your phone, then enter its code here once. It is remembered.");
-  codeInput.addEventListener("keydown", e => { if (e.key === "Enter") codeInput.blur(); });
-  codeInput.onchange = async () => {
+  const doSave = async () => {
     const code = codeInput.value.trim().toUpperCase();
     await chrome.storage.local.set({ league_code: code });
     if (!code) { showSync("Sync off."); return; }
@@ -37,7 +36,10 @@
     try {
       const r = await syncNow();
       showSync("Synced. Phone " + r.phoneMin + " min + PC " + r.pcMin + " min = " + r.combined + " min today");
-    } catch (e) { showSync("Sync failed. Check the code."); }
+    } catch (e) { showSync("Sync failed: " + e.message); }
   };
+  document.getElementById("save").onclick = doSave;
+  codeInput.addEventListener("keydown", e => { if (e.key === "Enter") doSave(); });
+  codeInput.onchange = doSave;
 
   document.getElementById("full").onclick = () => chrome.tabs.create({ url: chrome.runtime.getURL("options.html") });

@@ -76,6 +76,7 @@ function pauseWindow(site, url) {
 }
 
 ipcMain.on("open-site", (e, site) => { if (SITES[site]) pauseWindow(site, SITES[site]); });
+ipcMain.on("open-site-url", (e, site, url) => { if (/^https:\/\//.test(url)) pauseWindow(site, url); });
 ipcMain.on("open-site-now", (e, site, url) => {
   const from = BrowserWindow.fromWebContents(e.sender);
   const win = new BrowserWindow({ width: 1100, height: 800, autoHideMenuBar: true, title: site + " — FinalApp PC" });

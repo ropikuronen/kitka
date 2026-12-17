@@ -13,7 +13,7 @@ input,select{background:#000;color:#fff;border:1px solid #333;border-radius:10px
 button{background:#fff;color:#000;border:0;border-radius:24px;padding:12px 28px;font-size:15px;font-weight:600;cursor:pointer;margin-top:12px}
 .note{color:#888;font-size:13px;margin-top:10px;line-height:1.5}
 </style></head><body><div class="wrap">
-<h1>FinalApp PC</h1><p class="sub">Same account as your phone. Only YouTube Shorts, Instagram, TikTok and Reddit count here.</p>
+<h1>FinalApp PC</h1><p class="sub">Same account as your phone.</p>
 <div class="card"><div class="label">Today, phone + PC</div><div class="big" id="combined">–</div>
 <div class="bar"><div id="barfill" style="width:0%"></div></div>
 <div class="row"><span>Phone</span><b id="phone">–</b></div>
@@ -27,11 +27,21 @@ button{background:#fff;color:#000;border:0;border-radius:24px;padding:12px 28px;
 <button data-site="Reddit">Reddit</button>
 </div><div class="note">Open these here, not in Chrome. Minutes count toward the same daily limit as your phone.</div></div>
 <div class="card"><div class="label">By site today</div><div id="sites"></div></div>
-<div class="card"><div class="label">League code from FinalApp on your phone</div>
-<input id="code" maxlength="6" placeholder="ABC123">
-<button id="save">Save and sync</button>
-<div class="note" id="status">Enter the code once. It is remembered.</div>
+<div class="card"><div class="label">Your account</div>
+<input id="email" type="email" placeholder="Email" style="text-transform:none">
+<input id="password" type="password" placeholder="Password" style="text-transform:none">
+<button id="signin">Sign in / create account</button>
+<div class="note" id="status">Use the same email and password on your phone and here. No codes.</div>
 <label class="label" style="display:block;margin-top:20px">Daily limit (minutes)</label>
 <select id="limit"><option>15</option><option>30</option><option>45</option><option>60</option><option>90</option><option>120</option></select>
-<div class="note">Night mode 23:00–07:00 locks these sites. No override. Pause is 15 seconds.</div></div>
+<div class="note">Night mode 23:00–07:00 locks your sites. No override. Pause is 15 seconds.</div>
+<button id="backup">Download backup</button>
+<button id="restoreBtn" style="background:#222;color:#fff">Restore backup</button>
+<input id="restore" type="file" accept=".json" style="display:none">
+</div>
+<div class="card"><div class="label">Your sites</div>
+<div class="note">Choose which sites count and lock here. Add your own:</div>
+<input id="newsite" placeholder="example.com" style="text-transform:none">
+<button id="addsite">Add site</button>
+<div id="sitechecks"></div></div>
 </div><script src="sync.js"></script><script src="renderer.js"></script></body></html>
