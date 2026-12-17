@@ -1,8 +1,12 @@
 package fi.ropi.kitka
 
 import android.accessibilityservice.AccessibilityService
+import android.app.KeyguardManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.os.PowerManager
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.os.Handler
@@ -61,6 +65,28 @@ class KitkaService : AccessibilityService() {
     private var timerBar: LinearLayout? = null
     private var currentPkg: String? = null
 
+    // An overlay must never survive the screen turning off or the lock
+    // screen appearing: over the keyguard its buttons cannot be reached,
+    // which once trapped the user until a forced restart.
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF, Intent.ACTION_USER_PRESENT -> {
+                    hideOverlay(); hideTimer()
+                }
+            }
+        }
+    }
+    private var screenReceiverOn = false
+
+    private fun screenUsable(): Boolean {
+        val pm = getSystemService(PowerManager::class.java)
+        if (pm?.isInteractive == false) return false
+        val km = getSystemService(KeyguardManager::class.java)
+        if (km?.isKeyguardLocked == true) return false
+        return true
+    }
+
     private var sessionPkg: String? = null
     private var sessionStart = 0L
     private var sessionEnd = 0L
@@ -95,6 +121,15 @@ class KitkaService : AccessibilityService() {
         try {
             getSystemService(InputMethodManager::class.java)?.enabledInputMethodList?.forEach { ignored.add(it.packageName) }
         } catch (e: Exception) { }
+        if (!screenReceiverOn) {
+            try {
+                registerReceiver(screenReceiver, IntentFilter().apply {
+                    addAction(Intent.ACTION_SCREEN_OFF)
+                    addAction(Intent.ACTION_USER_PRESENT)
+                })
+                screenReceiverOn = true
+            } catch (e: Exception) { }
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -290,7 +325,15 @@ class KitkaService : AccessibilityService() {
     }
 
     private fun onWindow(pkg: String, cls: String = "") {
-        if (pkg in ignored) return
+        if (!screenUsable()) {
+            hideOverlay(); hideTimer()
+            return
+        }
+        if (pkg in ignored) {
+            // System UI (lock screen, shade) must always clear the overlay.
+            if (pkg == "com.android.systemui") hideOverlay()
+            return
+        }
 
         if (overlay != null && pkg != overlayPkg) {
             if (overlayIsGate) overlayPkg?.let { Db.get(this).log(it, Ev.CLOSE) }
@@ -682,6 +725,7 @@ class KitkaService : AccessibilityService() {
     // ---------- helpers ----------
 
     private fun addOverlay(root: View, pkg: String?, gate: Boolean): Boolean {
+        if (!screenUsable()) return false
         val manager = wm ?: return false
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
@@ -699,6 +743,16 @@ class KitkaService : AccessibilityService() {
             manager.addView(root, lp)
             overlay = root; overlayPkg = pkg; overlayIsGate = gate
             muteBehind()
+            if (!gate) {
+                // A locked screen is a signpost, not a room: it clears itself
+                // so it can never become the thing trapping the user.
+                handler.postDelayed({
+                    if (overlay === root) {
+                        hideOverlay()
+                        performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+                    }
+                }, 90_000)
+            }
             true
         } catch (e: Exception) { false }
     }
@@ -721,6 +775,10 @@ class KitkaService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        if (screenReceiverOn) {
+            try { unregisterReceiver(screenReceiver) } catch (e: Exception) { }
+            screenReceiverOn = false
+        }
         if (instance === this) instance = null
         Store.markServiceOff(this)
         hideOverlay(); hideTimer()

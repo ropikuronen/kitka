@@ -32,12 +32,17 @@ object Usage {
         val usm = ctx.getSystemService(UsageStatsManager::class.java) ?: return out
         val events = try { usm.queryEvents(start, end) } catch (e: Exception) { null } ?: return out
         val ev = UsageEvents.Event()
-        val resumed = HashMap<String, MutableSet<String>>()
+        // Count resumed activities per package and class. A plain set loses
+        // time when an app stacks several activities of the same class:
+        // the first pause would close the interval while the app is still open.
+        val resumed = HashMap<String, HashMap<String, Int>>()
         val since = HashMap<String, Long>()
         val seen = HashSet<String>()
 
+        fun openCount(pkg: String) = resumed[pkg]?.values?.sum() ?: 0
+
         fun close(pkg: String, at: Long) {
-            val s = since[pkg] ?: return
+            val s = since.remove(pkg) ?: return
             if (at > s) out.add(Triple(pkg, s, at))
         }
 
@@ -45,7 +50,7 @@ object Usage {
             events.getNextEvent(ev)
             val type = ev.eventType
             if (type == UsageEvents.Event.SCREEN_NON_INTERACTIVE || type == UsageEvents.Event.DEVICE_SHUTDOWN) {
-                for ((p, set) in resumed) if (set.isNotEmpty()) { close(p, ev.timeStamp); set.clear() }
+                for ((p, counts) in resumed) if (counts.values.any { it > 0 }) { close(p, ev.timeStamp); counts.clear() }
                 continue
             }
             val pkg = ev.packageName ?: continue
@@ -53,14 +58,16 @@ object Usage {
             val cls = ev.className ?: ""
             when (type) {
                 UsageEvents.Event.ACTIVITY_RESUMED -> {
-                    val set = resumed.getOrPut(pkg) { HashSet() }
-                    if (set.isEmpty()) since[pkg] = ev.timeStamp
-                    set.add(cls)
+                    if (openCount(pkg) == 0) since[pkg] = ev.timeStamp
+                    val counts = resumed.getOrPut(pkg) { HashMap() }
+                    counts[cls] = (counts[cls] ?: 0) + 1
                 }
                 UsageEvents.Event.ACTIVITY_PAUSED, UsageEvents.Event.ACTIVITY_STOPPED -> {
-                    val set = resumed.getOrPut(pkg) { HashSet() }
-                    if (set.remove(cls)) {
-                        if (set.isEmpty()) close(pkg, ev.timeStamp)
+                    val counts = resumed.getOrPut(pkg) { HashMap() }
+                    val n = counts[cls] ?: 0
+                    if (n > 0) {
+                        counts[cls] = n - 1
+                        if (openCount(pkg) == 0) close(pkg, ev.timeStamp)
                     } else if (pkg !in seen && type == UsageEvents.Event.ACTIVITY_PAUSED) {
                         if (ev.timeStamp > start) out.add(Triple(pkg, start, ev.timeStamp))
                     }
@@ -68,7 +75,7 @@ object Usage {
             }
             seen.add(pkg)
         }
-        for ((p, set) in resumed) if (set.isNotEmpty()) close(p, end)
+        for ((p, counts) in resumed) if (counts.values.any { it > 0 }) close(p, end)
         return out
     }
 

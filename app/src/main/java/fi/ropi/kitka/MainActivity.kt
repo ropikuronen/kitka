@@ -451,10 +451,12 @@ class MainActivity : Activity() {
                 values = week.map { it.totalMin.toFloat() }
                 labelsTop = week.map { it.date.format(dayAbbr) }
                 labelsBottom = week.map { it.date.format(dayNum) }
+                detailLabels = week.map { "${it.date.format(dayAbbr)} ${it.date.format(dayNum)}" }
                 highlight = week.size - 1
                 average = s.avg7
                 averageLabel = "avg ${Math.round(s.avg7)}"
             })
+            addView(small("Tap or drag across a chart to see a day."))
         })
 
         // Whole phone: its own category, apart from the chosen apps above.
@@ -474,6 +476,7 @@ class MainActivity : Activity() {
                         else -> ""
                     }
                 }
+                detailLabels = days.map { "${it.format(dayAbbr)} ${it.format(dayNum)}" }
                 missing = days.indices.filter { hist[days[it]] == null }.toSet()
                 highlight = n - 1
                 showValues = false
@@ -548,6 +551,7 @@ class MainActivity : Activity() {
                 values = week.map { it.count(Ev.SCROLL).toFloat() }
                 labelsTop = week.map { it.date.format(dayAbbr) }
                 labelsBottom = week.map { it.date.format(dayNum) }
+                detailLabels = week.map { "${it.date.format(dayAbbr)} ${it.date.format(dayNum)}" }
                 highlight = week.size - 1
             })
             val byApp = t.counts.mapValues { it.value[Ev.SCROLL] ?: 0 }.filterValues { it > 0 }.toList().sortedByDescending { it.second }
