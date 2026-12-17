@@ -18,7 +18,7 @@ object History {
         if (!Usage.hasPermission(ctx)) return
         val pr = ctx.getSharedPreferences("kitka", Context.MODE_PRIVATE)
         val today = LocalDate.now()
-        if (pr.getString("history_sync_day", "") == today.toString() && pr.contains("week_totals") && pr.contains("phone_sync_v1")) return
+        if (pr.getString("history_sync_day", "") == today.toString() && pr.contains("week_totals") && pr.contains("phone_sync_v2")) return
         val pkgs = Targets.active(ctx)
         if (pkgs.isEmpty()) return
         val db = Db.get(ctx)
@@ -32,7 +32,10 @@ object History {
             val d = today.minusDays(i.toLong())
             val key = d.toString()
             // Re-read the last two days in case they were partial; older saved days stay as they are.
-            if (key in saved && key in phoneSaved && i > 2) { emptyRun = 0; continue }
+            // phone_sync_v2: whole-phone totals used to sum overlapping apps;
+            // re-read the last two weeks once with merged intervals.
+            val refreshPhone = !pr.contains("phone_sync_v2") && i <= 14
+            if (key in saved && key in phoneSaved && i > 2 && !refreshPhone) { emptyRun = 0; continue }
             val (s, e) = Usage.dayBounds(d)
             // One read of every app: the chosen apps are one category,
             // the whole phone is its own category, kept apart from them.
@@ -55,11 +58,11 @@ object History {
                 db.saveDay(key, apps, hours)
                 totals[key] = apps.values.sum() / 60_000
             }
-            if (key !in phoneSaved || i <= 2) {
+            if (key !in phoneSaved || i <= 2 || refreshPhone) {
                 if (phoneApps.isEmpty()) {
                     if (i > 2) db.savePhoneDay(key, -1, -1, emptyMap())
                 } else {
-                    val total = phoneApps.values.sum()
+                    val total = Usage.phoneMs(ctx, s, e)
                     val chosen = phoneApps.filterKeys { it in pkgs }.values.sum()
                     val other = phoneApps.filterKeys { it !in pkgs && it !in skip }
                         .filterValues { it >= 60_000 }
@@ -72,7 +75,7 @@ object History {
         }
         // A saved total wins over a later partial read only when missing; recent days are refreshed.
         Store.saveDayTotals(ctx, totals)
-        pr.edit().putString("history_sync_day", today.toString()).putString("oldest_day", oldest).putBoolean("phone_sync_v1", true).apply()
+        pr.edit().putString("history_sync_day", today.toString()).putString("oldest_day", oldest).putBoolean("phone_sync_v1", true).putBoolean("phone_sync_v2", true).apply()
         try { saveBuckets(ctx, pkgs) } catch (e: Exception) { }
     }
 

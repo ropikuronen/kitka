@@ -104,7 +104,9 @@ class Stats(
             val allToday = if (usage) Usage.dayBounds(today).let { (a, b) ->
                 Usage.foregroundMs(ctx, a, minOf(b, System.currentTimeMillis()), Usage.ALL)
             } else emptyMap()
-            val phoneToday = allToday.filterKeys { it !in skip }.values.sum() / 60_000
+            val phoneToday = if (usage) Usage.dayBounds(today).let { (a, b) ->
+                Usage.phoneMs(ctx, a, minOf(b, System.currentTimeMillis())) / 60_000
+            } else 0L
             val phoneHistory = HashMap<LocalDate, Long>()
             val otherHistory = HashMap<LocalDate, Long>()
             for ((k, v) in Db.get(ctx).phoneByDay()) runCatching {

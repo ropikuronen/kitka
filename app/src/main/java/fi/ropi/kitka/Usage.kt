@@ -92,10 +92,28 @@ object Usage {
         return skip
     }
 
-    /** Whole-phone screen time in the range: every app except the home screen, system UI and FinalApp. */
+    /**
+     * Whole-phone screen time in the range: every app except the home screen,
+     * system UI and FinalApp. Intervals are merged before summing — several
+     * apps can be resumed at once (picture-in-picture, overlays, split
+     * screen), and summing per app would count the same minute many times.
+     */
     fun phoneMs(ctx: Context, start: Long, end: Long): Long {
         val skip = skipPkgs(ctx)
-        return foregroundMs(ctx, start, end, ALL).filterKeys { it !in skip }.values.sum()
+        val spans = intervals(ctx, start, end, ALL)
+            .filter { it.first !in skip }
+            .map { it.second to it.third }
+            .sortedBy { it.first }
+        var total = 0L
+        var curStart = -1L
+        var curEnd = -1L
+        for ((a, b) in spans) {
+            if (curStart < 0) { curStart = a; curEnd = b }
+            else if (a <= curEnd) { if (b > curEnd) curEnd = b }
+            else { total += curEnd - curStart; curStart = a; curEnd = b }
+        }
+        if (curStart >= 0) total += curEnd - curStart
+        return total.coerceAtMost((end - start).coerceAtLeast(0))
     }
 
     fun foregroundMs(ctx: Context, start: Long, end: Long, pkgs: Set<String>): Map<String, Long> {
