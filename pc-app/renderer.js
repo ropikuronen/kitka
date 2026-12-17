@@ -37,3 +37,11 @@ $("code").addEventListener("keydown", e => { if (e.key === "Enter") $("save").cl
 $("limit").onchange = async () => { await chrome.storage.local.set({ limitMin: Number($("limit").value) }); render(); };
 render();
 setInterval(render, 15000);
+
+try {
+  const { ipcRenderer } = require("electron");
+  document.querySelectorAll("#sites-open button").forEach(b => {
+    b.onclick = () => ipcRenderer.send("open-site", b.dataset.site);
+  });
+  ipcRenderer.on("tick", () => render());
+} catch (e) {}

@@ -19,6 +19,13 @@ button{background:#fff;color:#000;border:0;border-radius:24px;padding:12px 28px;
 <div class="row"><span>Phone</span><b id="phone">–</b></div>
 <div class="row"><span>Computer</span><b id="pc">–</b></div>
 <div class="row"><span>Daily limit</span><b id="limitTxt">–</b></div></div>
+<div class="card"><div class="label">Open (pause, limit and night mode apply)</div>
+<div id="sites-open" style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px">
+<button data-site="YouTube Shorts">YouTube Shorts</button>
+<button data-site="Instagram">Instagram</button>
+<button data-site="TikTok">TikTok</button>
+<button data-site="Reddit">Reddit</button>
+</div><div class="note">Open these here, not in Chrome. Minutes count toward the same daily limit as your phone.</div></div>
 <div class="card"><div class="label">By site today</div><div id="sites"></div></div>
 <div class="card"><div class="label">League code from FinalApp on your phone</div>
 <input id="code" maxlength="6" placeholder="ABC123">
