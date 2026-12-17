@@ -37,7 +37,6 @@ object Usage {
         // the first pause would close the interval while the app is still open.
         val resumed = HashMap<String, HashMap<String, Int>>()
         val since = HashMap<String, Long>()
-        val seen = HashSet<String>()
 
         fun openCount(pkg: String) = resumed[pkg]?.values?.sum() ?: 0
 
@@ -49,7 +48,8 @@ object Usage {
         while (events.hasNextEvent()) {
             events.getNextEvent(ev)
             val type = ev.eventType
-            if (type == UsageEvents.Event.SCREEN_NON_INTERACTIVE || type == UsageEvents.Event.DEVICE_SHUTDOWN) {
+            if (type == UsageEvents.Event.SCREEN_NON_INTERACTIVE || type == UsageEvents.Event.DEVICE_SHUTDOWN ||
+                type == UsageEvents.Event.KEYGUARD_SHOWN) {
                 for ((p, counts) in resumed) if (counts.values.any { it > 0 }) { close(p, ev.timeStamp); counts.clear() }
                 continue
             }
@@ -68,12 +68,12 @@ object Usage {
                     if (n > 0) {
                         counts[cls] = n - 1
                         if (openCount(pkg) == 0) close(pkg, ev.timeStamp)
-                    } else if (pkg !in seen && type == UsageEvents.Event.ACTIVITY_PAUSED) {
-                        if (ev.timeStamp > start) out.add(Triple(pkg, start, ev.timeStamp))
                     }
+                    // A pause with no resume in range is NOT counted from the
+                    // range start: that assumption invented ~15 h days when an
+                    // app resumed before midnight paused in the afternoon.
                 }
             }
-            seen.add(pkg)
         }
         for ((p, counts) in resumed) if (counts.values.any { it > 0 }) close(p, end)
         return out
