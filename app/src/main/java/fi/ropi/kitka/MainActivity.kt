@@ -268,14 +268,19 @@ class MainActivity : Activity() {
         val a = card(top = 16)
         a.addView(tv("Today", 13f, Pal.MUTED, Fonts.MED))
         if (Perms.usage(this)) {
-            a.addView(big(fmtMin(t.totalMin), 54f))
-            a.addView(bar(t.totalMin.toFloat() / s.limit, 6).apply { (layoutParams as LinearLayout.LayoutParams).topMargin = dp(12) })
-            val over = t.totalMin - s.limit
+            // Same account on the computer: PC minutes count toward the same daily limit.
+            val pcMin = board?.members?.filter { it.name == "PC" }
+                ?.sumOf { it.days[java.time.LocalDate.now().toString()] ?: 0 }?.toLong() ?: 0L
+            val combinedMin = t.totalMin + pcMin
+            a.addView(big(fmtMin(combinedMin), 54f))
+            a.addView(bar(combinedMin.toFloat() / s.limit, 6).apply { (layoutParams as LinearLayout.LayoutParams).topMargin = dp(12) })
+            val over = combinedMin - s.limit
             a.addView(tv(if (over > 0) "$over min over your ${s.limit} min limit." else "${-over} min left of your ${s.limit} min limit.", 14f, Pal.SOFT).apply { setPadding(0, dp(8), 0, 0) })
             if (s.phoneTodayMin >= 0) {
                 a.addView(divider())
                 a.addView(kv("Whole phone today", fmtMin(s.phoneTodayMin)))
                 a.addView(kv("Your chosen apps", fmtMin(t.totalMin)))
+                if (pcMin > 0) a.addView(kv("On your computer (PC)", fmtMin(pcMin)))
                 a.addView(kv("Everything else", fmtMin((s.phoneTodayMin - t.totalMin).coerceAtLeast(0))))
                 a.addView(small("If \"everything else\" grows while your apps shrink, the scrolling moved, it didn't stop."))
             }
