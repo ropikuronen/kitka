@@ -16,7 +16,6 @@
   const sel = document.getElementById("limit");
   sel.value = String(data.limitMin || 15);
   sel.onchange = () => chrome.storage.local.set({ limitMin: Number(sel.value) });
-})();
 
   const codeInput = document.getElementById("code");
   codeInput.value = data.league_code || "";
@@ -43,3 +42,4 @@
   codeInput.onchange = doSave;
 
   document.getElementById("full").onclick = () => chrome.tabs.create({ url: chrome.runtime.getURL("options.html") });
+})();
