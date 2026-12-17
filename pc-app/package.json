@@ -1,0 +1,13 @@
+{
+  "name": "finalapp-pc",
+  "version": "1.0.0",
+  "main": "main.js",
+  "scripts": { "start": "electron .", "dist": "electron-builder --win portable" },
+  "devDependencies": { "electron": "^33.0.0", "electron-builder": "^25.0.0" },
+  "build": {
+    "appId": "fi.ropi.finalapp.pc",
+    "productName": "FinalApp PC",
+    "win": { "target": "portable" },
+    "files": ["main.js", "index.html", "renderer.js", "sync.js"]
+  }
+}
