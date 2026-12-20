@@ -60,6 +60,40 @@ class KitkaService : AccessibilityService() {
     private var overlay: View? = null
     private var overlayPkg: String? = null
     private var overlayIsGate = false
+
+    // Pre-created blank shield. The real block screen takes a few
+    // milliseconds to build (and the gate used to query usage stats
+    // first); that gap was enough to tap Uninstall before the overlay
+    // landed. The shield goes up first, in the same event, so touches
+    // hit it instead of the screen underneath, and the real screen
+    // then swaps in for it. It expires on its own if anything goes
+    // wrong, so it can never trap the user.
+    private var shieldView: View? = null
+    private val shieldExpire = Runnable {
+        if (overlay != null && overlay === shieldView) {
+            hideOverlay()
+            performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+        }
+    }
+
+    private fun showShield(pkg: String?, gate: Boolean) {
+        if (overlay != null) return
+        if (!screenUsable()) return
+        val manager = wm ?: return
+        val shield = shieldView ?: FrameLayout(this).apply { setBackgroundColor(Pal.BG) }
+            .also { shieldView = it }
+        try {
+            manager.addView(shield, overlayParams())
+        } catch (e: Exception) { return }
+        overlay = shield; overlayPkg = pkg; overlayIsGate = gate
+        handler.removeCallbacks(shieldExpire)
+        handler.postDelayed(shieldExpire, 15_000)
+    }
+
+    /** If the shield is up and the screen turned out safe, take it down. */
+    private fun hideShield() {
+        if (overlay != null && overlay === shieldView) hideOverlay()
+    }
     private var timerView: View? = null
     private var timerText: TextView? = null
     private var timerBar: LinearLayout? = null
@@ -171,7 +205,7 @@ class KitkaService : AccessibilityService() {
      */
     private fun checkBrowser(pkg: String, force: Boolean) {
         val now = System.currentTimeMillis()
-        if (!force && now - lastBrowserCheck < 700) return
+        if (!force && now - lastBrowserCheck < 250) return
         lastBrowserCheck = now
         if (overlay != null) return
         val root = try { rootInActiveWindow } catch (e: Exception) { null } ?: return
@@ -187,6 +221,7 @@ class KitkaService : AccessibilityService() {
     }
 
     private fun showBrowserBlock(browser: String, site: String) {
+        showShield(browser, gate = false)
         val (root, col) = frame()
         col.addView(tv("$site is blocked in the browser.", 32f, Pal.INK, Fonts.BOLD))
         col.addView(tv("It is on your Websites list. Removing it takes 24 hours.", 18f, Pal.MUTED).apply { setPadding(0, dp(10), 0, 0) })
@@ -273,11 +308,19 @@ class KitkaService : AccessibilityService() {
      * after protection is first activated keeps the guard from firing on
      * the very screen the user just used to turn things on.
      */
+    private var lastGuardCls = ""
+
     private fun checkSettingsGuard(pkg: String, cls: String, force: Boolean) {
         if (overlay != null) return
         val now = System.currentTimeMillis()
-        if (!force && now - lastGuardCheck < 400) return
+        // A new screen class means navigation (including Back landing on
+        // the app-info screen): scan at once, never throttled. The old
+        // 400 ms throttle was the window used to tap Uninstall between
+        // the screen appearing and the block landing.
+        val navigated = cls != lastGuardCls
+        if (!force && !navigated && now - lastGuardCheck < 100) return
         lastGuardCheck = now
+        lastGuardCls = cls
 
         val adminOn = uninstallProtectionOn()
         if (adminOn && !lastAdminActive) adminActivatedAt = now
@@ -285,12 +328,17 @@ class KitkaService : AccessibilityService() {
         if (!adminOn) return
         if (now - adminActivatedAt < 15_000) return   // just turned protection on
 
-        val root = try { rootInActiveWindow } catch (e: Exception) { null } ?: return
-        if (root.packageName?.toString() !in SETTINGS_PKGS) return
+        // Shield before the node walk, so the screen underneath is not
+        // tappable while it is being scanned. Taken down again below
+        // if the screen is safe; swapped for the block screen if not.
+        showShield(pkg, gate = false)
+        val root = try { rootInActiveWindow } catch (e: Exception) { null }
+        if (root == null || root.packageName?.toString() !in SETTINGS_PKGS) { hideShield(); return }
 
         val texts = ArrayList<String>()
+        guardSawFinalApp = false; guardSawDanger = false
         collectTexts(root, texts, intArrayOf(400))
-        if (texts.none { it.contains("finalapp") }) return
+        if (texts.none { it.contains("finalapp") }) { hideShield(); return }
 
         val joined = texts.joinToString("\n")
         val clsLower = cls.lowercase()
@@ -310,18 +358,38 @@ class KitkaService : AccessibilityService() {
             joined.contains("salli finalapp") || clsLower.contains("accessibility"))
 
         if (adminScreen || appInfoScreen || accessibilityScreen) showProtectedBlocked(pkg)
+        else hideShield()
     }
 
-    /** Collects visible texts and content descriptions, lowercased, capped. */
+    /**
+     * Collects visible texts and content descriptions, lowercased, capped.
+     * Stops as soon as FinalApp plus a hard danger signal (uninstall /
+     * deactivate / force stop) have both been seen: the verdict cannot
+     * change after that, and every extra node walked is time the screen
+     * underneath stays exposed.
+     */
     private fun collectTexts(node: android.view.accessibility.AccessibilityNodeInfo, out: MutableList<String>, budget: IntArray) {
         if (budget[0]-- <= 0) return
-        node.text?.toString()?.trim()?.lowercase()?.let { if (it.isNotEmpty()) out.add(it) }
-        node.contentDescription?.toString()?.trim()?.lowercase()?.let { if (it.isNotEmpty()) out.add(it) }
+        node.text?.toString()?.trim()?.lowercase()?.let { if (it.isNotEmpty()) { out.add(it); noteGuardText(it) } }
+        node.contentDescription?.toString()?.trim()?.lowercase()?.let { if (it.isNotEmpty()) { out.add(it); noteGuardText(it) } }
+        if (guardSawFinalApp && guardSawDanger) { budget[0] = 0; return }
         for (i in 0 until node.childCount) {
             val child = try { node.getChild(i) } catch (e: Exception) { null } ?: continue
             collectTexts(child, out, budget)
             if (budget[0] <= 0) return
         }
+    }
+
+    private var guardSawFinalApp = false
+    private var guardSawDanger = false
+
+    private fun noteGuardText(t: String) {
+        if (t.contains("finalapp")) guardSawFinalApp = true
+        if (t == "uninstall" || t == "poista" || t.contains("poista asennus") ||
+            t.contains("deactivate") || t.contains("poista käytöstä") ||
+            t.contains("device admin") || t.contains("laitevalvoja") ||
+            t.contains("force stop") || t.contains("pakota lopetus") ||
+            t.contains("pakota pysäytys")) guardSawDanger = true
     }
 
     private fun onWindow(pkg: String, cls: String = "") {
@@ -451,17 +519,18 @@ class KitkaService : AccessibilityService() {
     }
 
     private fun showGate(pkg: String) {
+        // Shield first, stats after the overlay is up: the usage-stats
+        // query used to run while the app underneath was still tappable.
+        showShield(pkg, gate = true)
         val db = Db.get(this)
-        db.log(pkg, Ev.ATTEMPT)
         val name = appLabel(pkg)
-        val opens = db.countToday(pkg, Ev.ATTEMPT)
-        val (s, e) = Usage.dayBounds(LocalDate.now())
-        val minutes = if (Usage.hasPermission(this)) (Usage.foregroundMs(this, s, e, setOf(pkg))[pkg] ?: 0L) / 60_000 else -1L
 
         val (root, col) = frame()
         col.addView(tv(name, 40f, Pal.INK, Fonts.BOLD))
-        col.addView(tv("${ordinal(opens)} open today.", 18f, Pal.MUTED).apply { setPadding(0, dp(10), 0, 0) })
-        if (minutes >= 0) col.addView(tv("${fmtMin(minutes)} so far today.", 18f, Pal.MUTED))
+        val opensView = tv("", 18f, Pal.MUTED).apply { setPadding(0, dp(10), 0, 0) }
+        col.addView(opensView)
+        val minutesView = tv("", 18f, Pal.MUTED).apply { visibility = View.GONE }
+        col.addView(minutesView)
 
         val note = card(top = 28).apply { background = rounded(Color.rgb(17, 17, 17), dpf(16f)) }
         note.addView(caps("From the creator"))
@@ -492,6 +561,11 @@ class KitkaService : AccessibilityService() {
         col.addView(cont)
 
         if (!addOverlay(root, pkg, gate = true)) return
+        db.log(pkg, Ev.ATTEMPT)
+        opensView.text = "${ordinal(db.countToday(pkg, Ev.ATTEMPT))} open today."
+        val (s, e) = Usage.dayBounds(LocalDate.now())
+        val minutes = if (Usage.hasPermission(this)) (Usage.foregroundMs(this, s, e, setOf(pkg))[pkg] ?: 0L) / 60_000 else -1L
+        if (minutes >= 0) { minutesView.text = "${fmtMin(minutes)} so far today."; minutesView.visibility = View.VISIBLE }
         var left = secs
         val r = object : Runnable {
             override fun run() {
@@ -569,6 +643,7 @@ class KitkaService : AccessibilityService() {
 
     /** Brick mode: no way through. Only the physical tag unlocks. */
     private fun showBrickLocked(pkg: String) {
+        showShield(pkg, gate = false)
         Db.get(this).log(pkg, Ev.ATTEMPT)
         val name = appLabel(pkg)
         val (root, col) = frame()
@@ -588,6 +663,7 @@ class KitkaService : AccessibilityService() {
 
     /** Night mode: no way through until morning. Only the whitelist works. */
     private fun showNightLocked(pkg: String) {
+        showShield(pkg, gate = false)
         Db.get(this).log(pkg, Ev.ATTEMPT)
         val endMin = Store.nightEndMin(this)
         val until = String.format(EN, "%02d:%02d", endMin / 60, endMin % 60)
@@ -608,6 +684,7 @@ class KitkaService : AccessibilityService() {
 
     /** Uninstall protection is on: the uninstall confirmation does not get through. */
     private fun showUninstallBlocked(pkg: String) {
+        showShield(pkg, gate = false)
         val (root, col) = frame()
         col.addView(tv("Uninstall protection is on.", 36f, Pal.INK, Fonts.BOLD))
         col.addView(tv("FinalApp cannot be deleted while it is active. That was the deal you made with yourself.", 18f, Pal.MUTED).apply { setPadding(0, dp(10), 0, 0) })
@@ -620,6 +697,7 @@ class KitkaService : AccessibilityService() {
 
     /** Settings guard: the screens that could undo FinalApp do not get through. */
     private fun showProtectedBlocked(pkg: String) {
+        showShield(pkg, gate = false)
         val (root, col) = frame()
         col.addView(tv("FinalApp is protected.", 36f, Pal.INK, Fonts.BOLD))
         col.addView(tv("Uninstall protection is on. This screen stays closed — that was the deal you made with yourself.", 18f, Pal.MUTED).apply { setPadding(0, dp(10), 0, 0) })
@@ -636,6 +714,7 @@ class KitkaService : AccessibilityService() {
     }
 
     private fun showLocked(pkg: String) {
+        showShield(pkg, gate = false)
         val name = appLabel(pkg)
         val until = Store.lockedUntil(this, pkg)
         val (root, col) = frame()
@@ -724,23 +803,29 @@ class KitkaService : AccessibilityService() {
 
     // ---------- helpers ----------
 
+    private fun overlayParams() = WindowManager.LayoutParams(
+        WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
+        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+        PixelFormat.OPAQUE
+    ).apply {
+        // Cover the whole screen, also behind the status bar and the camera hole.
+        layoutInDisplayCutoutMode = if (android.os.Build.VERSION.SDK_INT >= 30)
+            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+    }
+
     private fun addOverlay(root: View, pkg: String?, gate: Boolean): Boolean {
-        if (!screenUsable()) return false
-        val manager = wm ?: return false
-        val lp = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-            PixelFormat.OPAQUE
-        ).apply {
-            // Cover the whole screen, also behind the status bar and the camera hole.
-            layoutInDisplayCutoutMode = if (android.os.Build.VERSION.SDK_INT >= 30)
-                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-            else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-        }
+        if (!screenUsable()) { hideShield(); return false }
+        val manager = wm ?: run { hideShield(); return false }
         root.setPadding(root.paddingLeft, root.paddingTop + statusBarPx(), root.paddingRight, root.paddingBottom)
         return try {
-            manager.addView(root, lp)
+            // Swap in for the shield (or any previous overlay) in the same
+            // main-thread turn: no input is dispatched in between.
+            handler.removeCallbacks(shieldExpire)
+            overlay?.let { old -> try { manager.removeView(old) } catch (e: Exception) { } }
+            overlay = null
+            manager.addView(root, overlayParams())
             overlay = root; overlayPkg = pkg; overlayIsGate = gate
             muteBehind()
             if (!gate) {
@@ -758,6 +843,7 @@ class KitkaService : AccessibilityService() {
     }
 
     private fun hideOverlay() {
+        handler.removeCallbacks(shieldExpire)
         overlay?.let { try { wm?.removeView(it) } catch (e: Exception) { } }
         overlay = null; overlayPkg = null; overlayIsGate = false
         unmute()
