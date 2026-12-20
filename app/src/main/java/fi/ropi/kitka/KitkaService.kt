@@ -173,12 +173,12 @@ class KitkaService : AccessibilityService() {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
                 onWindow(pkg, e.className?.toString() ?: "")
                 if (pkg in BROWSERS) checkBrowser(pkg, true)
-                if (pkg in SETTINGS_PKGS) checkSettingsGuard(pkg, e.className?.toString() ?: "", force = true)
+                if (pkg in SETTINGS_PKGS) checkSettingsGuard(pkg, e.className?.toString() ?: "", force = true, eventTexts = e.text.map { it.toString().lowercase() })
             }
             AccessibilityEvent.TYPE_VIEW_SCROLLED -> onScroll(pkg, e)
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
                 if (pkg in BROWSERS) checkBrowser(pkg, false)
-                if (pkg in SETTINGS_PKGS) checkSettingsGuard(pkg, e.className?.toString() ?: "", force = false)
+                if (pkg in SETTINGS_PKGS) checkSettingsGuard(pkg, e.className?.toString() ?: "", force = false, eventTexts = e.text.map { it.toString().lowercase() })
             }
         }
     }
@@ -309,45 +309,99 @@ class KitkaService : AccessibilityService() {
      * the very screen the user just used to turn things on.
      */
     private var lastGuardCls = ""
+    private var lastSafeGuardCls = ""
+    private var lastSafeGuardAt = 0L
+    private var guardFinalAppSeenUntil = 0L
 
-    private fun checkSettingsGuard(pkg: String, cls: String, force: Boolean) {
+    // Strong danger phrases (English + Finnish, incl. Samsung's wording:
+    // "Laitteen hallintasovellus", "Poista aktivointi ja asennus"). A hit
+    // in the event's own texts means this screen is likely dangerous, so
+    // the shield goes up before the node walk. "Sovelluksen tiedot" is
+    // deliberately not here: it is the title of every app's info screen,
+    // so it only counts in the verdict, together with FinalApp.
+    private val GUARD_STRONG_PHRASES = listOf(
+        "poista aktivointi", "aktivointi ja asennus",
+        "laitteen hallintasovellus", "hallintasovellus on aktiivinen",
+        "poista asennus", "deactivate", "poista käytöstä",
+        "device admin", "laitevalvoja", "force stop",
+        "pakota lopetus", "pakota pysäytys", "pakota lopettamaan"
+    )
+
+    private fun checkSettingsGuard(pkg: String, cls: String, force: Boolean, eventTexts: List<String>) {
         if (overlay != null) return
         val now = System.currentTimeMillis()
-        // A new screen class means navigation (including Back landing on
-        // the app-info screen): scan at once, never throttled. The old
-        // 400 ms throttle was the window used to tap Uninstall between
-        // the screen appearing and the block landing.
-        val navigated = cls != lastGuardCls
-        if (!force && !navigated && now - lastGuardCheck < 100) return
-        lastGuardCheck = now
-        lastGuardCls = cls
-
         val adminOn = uninstallProtectionOn()
         if (adminOn && !lastAdminActive) adminActivatedAt = now
         lastAdminActive = adminOn
         if (!adminOn) return
-        if (now - adminActivatedAt < 15_000) return   // just turned protection on
+        // Short grace only for the activation screen itself settling.
+        // The old blanket 15 s was a usable window to reach Uninstall
+        // right after turning protection on.
+        if (now - adminActivatedAt < 3_000) return
 
-        // Shield before the node walk, so the screen underneath is not
-        // tappable while it is being scanned. Taken down again below
-        // if the screen is safe; swapped for the block screen if not.
-        showShield(pkg, gate = false)
+        val clsLower = cls.lowercase()
+        val strongHint = eventTexts.any { t ->
+            t == "uninstall" || t == "poista" || GUARD_STRONG_PHRASES.any { t.contains(it) }
+        }
+        val weakHint = eventTexts.any { it.contains("finalapp") }
+        val clsDanger = clsLower.contains("installedappdetails") || clsLower.contains("appinfo") ||
+            clsLower.contains("deviceadmin") || clsLower.contains("accessibility")
+        val navigated = cls != lastGuardCls
+
+        if (!force) {
+            // Content-changed events flood in while scrolling/animating.
+            // A screen just judged safe is not re-scanned for 3 s, and
+            // other content changes are throttled to 2/s, unless the
+            // event itself carries a danger phrase. Navigation (window
+            // state changed, incl. Back and dialogs) always scans at
+            // once: that is the race that matters.
+            if (cls == lastSafeGuardCls && now - lastSafeGuardAt < 3_000 && !strongHint) return
+            if (now - lastGuardCheck < 500 && !strongHint && !navigated) return
+        }
+        lastGuardCheck = now
+        lastGuardCls = cls
+
+        // Shield ONLY on likely-danger screens: danger class, danger
+        // phrase in the event, or navigation right after a screen that
+        // mentioned FinalApp (app-info -> its uninstall dialog, Back
+        // returning to app-info). Shielding every Settings scan made
+        // the blank shield flicker on/off up to 10x/s on safe screens
+        // (Wi-Fi etc.) and lagged the whole Settings app. Safe screens
+        // are scanned shield-less; the scan is synchronous and capped,
+        // and known danger entry points still get the shield first.
+        val likelyDanger = clsDanger || strongHint ||
+            (force && (weakHint || now < guardFinalAppSeenUntil))
+        if (likelyDanger) showShield(pkg, gate = false)
+
         val root = try { rootInActiveWindow } catch (e: Exception) { null }
         if (root == null || root.packageName?.toString() !in SETTINGS_PKGS) { hideShield(); return }
 
         val texts = ArrayList<String>()
         guardSawFinalApp = false; guardSawDanger = false
-        collectTexts(root, texts, intArrayOf(400))
-        if (texts.none { it.contains("finalapp") }) { hideShield(); return }
+        collectTexts(root, texts, intArrayOf(300))
+        if (texts.none { it.contains("finalapp") }) {
+            hideShield(); lastSafeGuardCls = cls; lastSafeGuardAt = now; return
+        }
+        guardFinalAppSeenUntil = now + 10_000
 
         val joined = texts.joinToString("\n")
-        val clsLower = cls.lowercase()
-        val adminScreen = joined.contains("deactivate") || joined.contains("poista käytöstä") ||
+        // The activation screen itself must stay usable; it says
+        // "Aktivoi laitteen hallintasovellus" without "Poista aktivointi".
+        val activationScreen = (joined.contains("aktivoi laitteen") ||
+            joined.contains("activate this device") ||
+            joined.contains("activate device admin")) &&
+            !joined.contains("poista aktivointi")
+        val adminScreen = joined.contains("poista aktivointi") ||
+            joined.contains("aktivointi ja asennus") ||
+            joined.contains("laitteen hallintasovellus") ||
+            joined.contains("hallintasovellus on aktiivinen") ||
+            joined.contains("deactivate") || joined.contains("poista käytöstä") ||
             joined.contains("device admin") || joined.contains("laitevalvoja") ||
             clsLower.contains("deviceadmin")
         val appInfoScreen = texts.any { it == "uninstall" || it == "poista" } ||
-            joined.contains("poista asennus") || joined.contains("force stop") ||
-            joined.contains("pakota lopetus") || joined.contains("pakota pysäytys") ||
+            joined.contains("poista asennus") || joined.contains("sovelluksen tiedot") ||
+            joined.contains("force stop") || joined.contains("pakota lopetus") ||
+            joined.contains("pakota pysäytys") || joined.contains("pakota lopettamaan") ||
             clsLower.contains("installedappdetails") || clsLower.contains("appinfo")
         // Grace right after connecting: the user just turned Accessibility
         // back on (e.g. after bank mode) and is still on that screen.
@@ -357,26 +411,34 @@ class KitkaService : AccessibilityService() {
             joined.contains("käytä finalapp") || joined.contains("allow finalapp") ||
             joined.contains("salli finalapp") || clsLower.contains("accessibility"))
 
-        if (adminScreen || appInfoScreen || accessibilityScreen) showProtectedBlocked(pkg)
-        else hideShield()
+        if (!activationScreen && (adminScreen || appInfoScreen || accessibilityScreen)) {
+            showProtectedBlocked(pkg)
+        } else {
+            hideShield(); lastSafeGuardCls = cls; lastSafeGuardAt = now
+        }
     }
 
     /**
-     * Collects visible texts and content descriptions, lowercased, capped.
-     * Stops as soon as FinalApp plus a hard danger signal (uninstall /
-     * deactivate / force stop) have both been seen: the verdict cannot
-     * change after that, and every extra node walked is time the screen
-     * underneath stays exposed.
+     * Collects visible texts and content descriptions, lowercased,
+     * capped at 300 nodes, breadth-first so titles and buttons (shallow
+     * in the tree) are seen before deep list rows. Stops as soon as
+     * FinalApp plus a hard danger signal have both been seen: the
+     * verdict cannot change after that.
      */
-    private fun collectTexts(node: android.view.accessibility.AccessibilityNodeInfo, out: MutableList<String>, budget: IntArray) {
-        if (budget[0]-- <= 0) return
-        node.text?.toString()?.trim()?.lowercase()?.let { if (it.isNotEmpty()) { out.add(it); noteGuardText(it) } }
-        node.contentDescription?.toString()?.trim()?.lowercase()?.let { if (it.isNotEmpty()) { out.add(it); noteGuardText(it) } }
-        if (guardSawFinalApp && guardSawDanger) { budget[0] = 0; return }
-        for (i in 0 until node.childCount) {
-            val child = try { node.getChild(i) } catch (e: Exception) { null } ?: continue
-            collectTexts(child, out, budget)
-            if (budget[0] <= 0) return
+    private fun collectTexts(root: android.view.accessibility.AccessibilityNodeInfo, out: MutableList<String>, budget: IntArray) {
+        val queue = ArrayList<android.view.accessibility.AccessibilityNodeInfo>()
+        queue.add(root)
+        var head = 0
+        while (head < queue.size && budget[0] > 0) {
+            val node = queue[head++]
+            budget[0]--
+            node.text?.toString()?.trim()?.lowercase()?.let { if (it.isNotEmpty()) { out.add(it); noteGuardText(it) } }
+            node.contentDescription?.toString()?.trim()?.lowercase()?.let { if (it.isNotEmpty()) { out.add(it); noteGuardText(it) } }
+            if (guardSawFinalApp && guardSawDanger) return
+            for (i in 0 until node.childCount) {
+                val child = try { node.getChild(i) } catch (e: Exception) { null } ?: continue
+                queue.add(child)
+            }
         }
     }
 
@@ -385,11 +447,8 @@ class KitkaService : AccessibilityService() {
 
     private fun noteGuardText(t: String) {
         if (t.contains("finalapp")) guardSawFinalApp = true
-        if (t == "uninstall" || t == "poista" || t.contains("poista asennus") ||
-            t.contains("deactivate") || t.contains("poista käytöstä") ||
-            t.contains("device admin") || t.contains("laitevalvoja") ||
-            t.contains("force stop") || t.contains("pakota lopetus") ||
-            t.contains("pakota pysäytys")) guardSawDanger = true
+        if (t == "uninstall" || t == "poista" || t.contains("sovelluksen tiedot") ||
+            GUARD_STRONG_PHRASES.any { t.contains(it) }) guardSawDanger = true
     }
 
     private fun onWindow(pkg: String, cls: String = "") {
